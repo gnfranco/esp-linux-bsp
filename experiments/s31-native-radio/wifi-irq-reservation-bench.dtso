@@ -1,0 +1,16 @@
+/dts-v1/;
+/plugin/;
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            wifi-irq {
+                compatible = "esp,esp32s31-wifi-irq";
+                interrupt-parent = <&intmtx>;
+                interrupts = <120 4>, <122 4>;
+                interrupt-names = "mac", "pwr";
+                status = "okay";
+            };
+        };
+    };
+};
