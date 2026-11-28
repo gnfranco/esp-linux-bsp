@@ -17,4 +17,13 @@
  */
 bool radio_osi_queue_wire(wifi_osi_funcs_t *ops, uint64_t tick_ns);
 
+/* Wi-Fi-specific wrapper with two RV32 pointer words. Call once after
+ * queue and allocator wiring; allocator must remain open until all queues
+ * are deleted. Both wrapper and queue storage use internal calloc/free.
+ * The wrapper pointer has caller-owned lifetime: drain all users before
+ * delete; a stale wrapper address reused by the allocator is not detectable.
+ * No ISR operations or physical DMA reachability are qualified.
+ */
+bool radio_osi_wifi_queue_wire(wifi_osi_funcs_t *ops);
+
 #endif

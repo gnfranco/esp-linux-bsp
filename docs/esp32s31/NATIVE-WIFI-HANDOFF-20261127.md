@@ -240,3 +240,11 @@ and two timed out; partial artifacts independently reproduced,
 corrected and integrated. No vendor execution or flash write.
 Continue with scan-reachable callback inventory and actual
 spinlock/IRQ/PHY resource broker, not indiscriminate stub wiring.
+
+## 2026-11-28 first-task checkpoint
+
+See NATIVE-WIFI-FIRST-TASK-20261128.md. 38/126 fields populated;
+real Wi-Fi queue wrapper and internal backing, four timing
+callbacks, host/sanitizer/combined tests PASS, RV32 builds PASS.
+Exact first-task path audit PASS. No execution of vendor radio
+code. Next task lifecycle, logging, IRQ/spinlocks and PHY broker.

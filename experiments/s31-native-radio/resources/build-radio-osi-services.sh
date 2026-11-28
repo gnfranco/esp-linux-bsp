@@ -16,16 +16,19 @@ mkdir "$3"
 cd "$3"
 ulimit -c 0
 printf '#define CONFIG_IDF_TARGET_ESP32S31 1\n#define CONFIG_SOC_WIFI_HE_SUPPORT 1\n#define CONFIG_BT_CTRL_MULTI_LINK_ENABLED 1\n' > sdkconfig.h
-for k in queue event sem; do
+for k in queue event sem task-time; do
     case "$k" in
     queue) extra="-Wl,--wrap=pthread_cond_wait";;
+    task-time) extra="";;
     event) extra="-DRADIO_OSI_EVENT_TEST";;
     sem) extra="-Wl,--wrap=s31_sem_take,--wrap=s31_sem_close $src/../osi/osi-sem.c";;
     esac
     cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -pthread -I. -I"$h" "$src/radio-osi-$k.c" "$src/test-radio-osi-$k.c" $extra -o "$k-host"
     timeout 20s "./$k-host"
+    if test "$k" = task-time; then timeout 20s "./$k-host" one; fi
     cc -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie -I. -I"$h" "$src/radio-osi-$k.c" "$src/test-radio-osi-$k.c" $extra -o "$k-sanitized"
     ASAN_OPTIONS=detect_leaks=1 timeout 20s "./$k-sanitized"
+    if test "$k" = task-time; then ASAN_OPTIONS=detect_leaks=1 timeout 20s "./$k-sanitized" one; fi
     "${p}gcc" -march=rv32imafc -mabi=ilp32f -std=c11 -O2 -Wall -Wextra -Werror -pthread -static -I. -I"$h" "$src/radio-osi-$k.c" "$src/test-radio-osi-$k.c" $extra -o "$k-rv32"
     echo "S31_WIFI_${k}_HOST_SANITIZED_RV32_BUILD_PASS"
 done
@@ -40,16 +43,17 @@ assert m
 fields=re.findall(r"\(\*\s*(_[a-zA-Z0-9_]+)\s*\)",m[1])
 wired=set("""_malloc _free _malloc_internal _calloc_internal _zalloc_internal _realloc_internal _wifi_malloc _wifi_calloc _wifi_zalloc _wifi_realloc
 _mutex_create _recursive_mutex_create _mutex_delete _mutex_lock _mutex_unlock
-_queue_create _queue_delete _queue_send _queue_send_to_back _queue_send_to_front _queue_recv _queue_msg_waiting
+_queue_create _queue_delete _queue_send _queue_send_to_back _queue_send_to_front _queue_recv _queue_msg_waiting _wifi_create_queue _wifi_delete_queue
+_task_delay _task_ms_to_tick _esp_timer_get_time _log_timestamp
 _event_group_create _event_group_delete _event_group_set_bits _event_group_clear_bits _event_group_wait_bits
 _semphr_create _semphr_delete _semphr_take _semphr_give _wifi_thread_semphr_get""".split())
-assert len(fields)==len(set(fields))==126 and len(wired)==32 and wired<=set(fields),(len(fields),len(wired))
+assert len(fields)==len(set(fields))==126 and len(wired)==38 and wired<=set(fields),(len(fields),len(wired))
 Path("osi-field-checks.inc").write_text("".join(f"    assert({'' if f in wired else '!'}w.{f});\n" for f in fields))
 Path("osi-field-inventory.tsv").write_text("".join(f"{f}\t{'wired' if f in wired else 'unwired'}\n" for f in fields))
 print("OSI_FIELD_INVENTORY",len(wired),len(fields)-len(wired))
 PY
 # Link the actual shared runtime service modules into one test executable.
-set -- "$src/radio-ledger.c" "$src/radio-alloc.c" "$src/radio-osi-alloc.c" "$src/radio-osi-mutex.c" "$src/radio-osi-queue.c" "$src/radio-osi-event.c" "$src/radio-osi-sem.c" "$src/../osi/osi-sem.c" "$src/test-radio-osi-services.c"
+set -- "$src/radio-ledger.c" "$src/radio-alloc.c" "$src/radio-osi-alloc.c" "$src/radio-osi-mutex.c" "$src/radio-osi-queue.c" "$src/radio-osi-event.c" "$src/radio-osi-sem.c" "$src/radio-osi-task-time.c" "$src/../osi/osi-sem.c" "$src/test-radio-osi-services.c"
 cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -I. -I"$h" -I"$bt" "$@" -o integrated-host
 timeout 20s ./integrated-host
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie -I. -I"$h" -I"$bt" "$@" -o integrated-sanitized

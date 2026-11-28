@@ -5,12 +5,14 @@
 #include "radio-osi-queue.h"
 #include "radio-osi-event.h"
 #include "radio-osi-sem.h"
+#include "radio-osi-task-time.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static size_t internal_live;
 static int quote(void *ctx, enum radio_class cls, size_t n, size_t alignment, size_t *out)
 {
     (void)ctx; (void)cls;
@@ -20,12 +22,15 @@ static int quote(void *ctx, enum radio_class cls, size_t n, size_t alignment, si
 }
 static void *acquire(void *ctx, enum radio_class cls, size_t n, size_t alignment, size_t charge)
 {
-    (void)ctx; (void)cls; (void)n;
-    return aligned_alloc(alignment,charge);
+    (void)ctx; (void)n;
+    void *p=aligned_alloc(alignment,charge);
+    if(p && cls==RADIO_INTERNAL_DMA) internal_live+=charge;
+    return p;
 }
 static void release(void *ctx, enum radio_class cls, void *p, size_t charge)
 {
-    (void)ctx; (void)cls; (void)charge;
+    (void)ctx;
+    if(cls==RADIO_INTERNAL_DMA) { assert(internal_live>=charge); internal_live-=charge; }
     free(p);
 }
 
@@ -37,6 +42,8 @@ int main(void)
     assert(!radio_osi_wire_alloc(&w,&c));
     assert(!radio_osi_wire_mutex(&w));
     assert(radio_osi_queue_wire(&w,1000000));
+    assert(radio_osi_wifi_queue_wire(&w));
+    assert(radio_osi_task_time_wire(&w,1));
     assert(!radio_osi_event_wire(&w,1000000,NULL));
     assert(s31_radio_osi_sem_wire(&w,1000));
     assert(w._version==9 && (uint32_t)w._magic==UINT32_C(0xdeadbeaf));
@@ -65,6 +72,36 @@ int main(void)
     assert(w._mutex_unlock(m)==1 && w._mutex_unlock(m)==1);
     w._semphr_delete(s);w._event_group_delete(e);w._queue_delete(q);w._mutex_delete(m);
     w._free(net);w._free(wd);w._free(pm);
+    assert(internal_live==0);
+    assert(!w._wifi_create_queue(-1,8) && !w._wifi_create_queue(200,0));
+    void *wrapper=w._wifi_create_queue(200,8);
+    assert(wrapper && internal_live>=1600);
+    void *words[2];
+    memcpy(words,wrapper,sizeof(words));
+    assert(words[0] && words[1] && words[0]!=wrapper && words[1]!=wrapper);
+    uint64_t item, received;
+    for (unsigned i=0;i<200;i++) {
+        item=UINT64_C(0x1234000000000000)+i;
+        assert(w._queue_send(words[0],&item,0)==1);
+    }
+    assert(w._queue_msg_waiting(words[0])==200);
+    assert(!w._queue_send(words[0],&item,0));
+    for (unsigned i=0;i<200;i++) {
+        assert(w._queue_recv(words[0],&received,0)==1);
+        assert(received==UINT64_C(0x1234000000000000)+i);
+    }
+    void *old=words[0];
+    w._wifi_delete_queue(wrapper);
+    assert(internal_live==0 && !w._queue_recv(old,&received,0));
+    /* Real internal allocation exhaustion, not a general-heap fallback. */
+    void *held=w._calloc_internal(1,3900);
+    assert(held && !w._wifi_create_queue(200,8));
+    w._free(held);
+    assert(internal_live==0);
+    int64_t start=w._esp_timer_get_time();
+    assert(w._task_ms_to_tick(3)==3);
+    w._task_delay(3);
+    assert(w._esp_timer_get_time()-start>=3000);
     assert(!radio_osi_faulted() && !radio_osi_mutex_faulted() && !s31_radio_osi_sem_faulted());
     assert(!radio_osi_close());
     puts("S31_WIFI_UNPUBLISHED_OSI_SERVICES_PASS");
