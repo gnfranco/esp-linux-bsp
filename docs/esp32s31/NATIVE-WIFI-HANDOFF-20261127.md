@@ -225,3 +225,18 @@ vendor publication. See NATIVE-WIFI-ROM-INIT-GATE-20261127.md.
 Next focus spinlock/IRQ and PHY/clock broker contract, task/queue
 services, ROM address-space/privilege and safe lifetime. The
 read-only result alone is not evidence that radio can initialize.
+
+## 2026-11-28: combined OSI thread-service gate
+
+Queue/event/semaphore implementations integrated with earlier
+mutex and allocator: 32/126 official callback fields populated,
+94 explicitly null. Actual unpublished table exercised with
+mock heap backend, normal/sanitized host tests all PASS, four
+RV32 ILP32F test ELFs built, not run on board. PHY static audit
+nine source hashes/22 checks PASS; eight additional official
+clock/reset/HAL sources retrieved and verified privately.
+See NATIVE-WIFI-OSI-SERVICES-20261128.md. Two Codex tasks completed
+and two timed out; partial artifacts independently reproduced,
+corrected and integrated. No vendor execution or flash write.
+Continue with scan-reachable callback inventory and actual
+spinlock/IRQ/PHY resource broker, not indiscriminate stub wiring.

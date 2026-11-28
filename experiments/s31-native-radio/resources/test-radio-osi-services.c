@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Integration of thread-only callbacks into an unpublished table, no RF. */
+#include "radio-osi-alloc.h"
+#include "radio-osi-mutex.h"
+#include "radio-osi-queue.h"
+#include "radio-osi-event.h"
+#include "radio-osi-sem.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int quote(void *ctx, enum radio_class cls, size_t n, size_t alignment, size_t *out)
+{
+    (void)ctx; (void)cls;
+    if (n > SIZE_MAX - (alignment-1)) return -1;
+    *out = (n+alignment-1)&~(alignment-1);
+    return 0;
+}
+static void *acquire(void *ctx, enum radio_class cls, size_t n, size_t alignment, size_t charge)
+{
+    (void)ctx; (void)cls; (void)n;
+    return aligned_alloc(alignment,charge);
+}
+static void release(void *ctx, enum radio_class cls, void *p, size_t charge)
+{
+    (void)ctx; (void)cls; (void)charge;
+    free(p);
+}
+
+int main(void)
+{
+    assert(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL)==0);
+    wifi_osi_funcs_t w = { ._version=ESP_WIFI_OS_ADAPTER_VERSION, ._magic=ESP_WIFI_OS_ADAPTER_MAGIC };
+    coex_adapter_funcs_t c = { ._version=COEX_ADAPTER_VERSION, ._magic=COEX_ADAPTER_MAGIC };
+    assert(!radio_osi_wire_alloc(&w,&c));
+    assert(!radio_osi_wire_mutex(&w));
+    assert(radio_osi_queue_wire(&w,1000000));
+    assert(!radio_osi_event_wire(&w,1000000,NULL));
+    assert(s31_radio_osi_sem_wire(&w,1000));
+    assert(w._version==9 && (uint32_t)w._magic==UINT32_C(0xdeadbeaf));
+    assert(c._version==2 && (uint32_t)c._magic==UINT32_C(0xdeadbeaf));
+    /* Generated from the pinned, preprocessed S31 header; covers all fields. */
+#include "osi-field-checks.inc"
+    const struct radio_backend backend={NULL,quote,acquire,release};
+    const size_t limits[RADIO_CLASS_COUNT]={4096,0,4096};
+    assert(!radio_osi_open(&backend,limits,4096));
+    void *pm=w._calloc_internal(1,68), *wd=w._calloc_internal(1,1560), *net=w._calloc_internal(1,332);
+    assert(pm && wd && net);
+    for (size_t i=0;i<68;i++) assert(!((unsigned char*)pm)[i]);
+    for (size_t i=0;i<1560;i++) assert(!((unsigned char*)wd)[i]);
+    for (size_t i=0;i<332;i++) assert(!((unsigned char*)net)[i]);
+    void *m=w._recursive_mutex_create(), *q=w._queue_create(2,sizeof(unsigned));
+    void *e=w._event_group_create(), *s=w._semphr_create(1,0);
+    assert(m && q && e && s);
+    assert(w._mutex_lock(m)==1 && w._mutex_lock(m)==1);
+    unsigned value=42, got=0;
+    assert(w._queue_send(q,&value,0)==1 && w._queue_msg_waiting(q)==1);
+    assert(w._semphr_give(s)==1 && w._semphr_take(s,0)==1);
+    assert(w._event_group_set_bits(e,1)==1);
+    assert(w._event_group_wait_bits(e,1,1,1,0)==1);
+    assert(w._event_group_clear_bits(e,1)==0);
+    assert(w._queue_recv(q,&got,0)==1 && got==42);
+    assert(w._mutex_unlock(m)==1 && w._mutex_unlock(m)==1);
+    w._semphr_delete(s);w._event_group_delete(e);w._queue_delete(q);w._mutex_delete(m);
+    w._free(net);w._free(wd);w._free(pm);
+    assert(!radio_osi_faulted() && !radio_osi_mutex_faulted() && !s31_radio_osi_sem_faulted());
+    assert(!radio_osi_close());
+    puts("S31_WIFI_UNPUBLISHED_OSI_SERVICES_PASS");
+    return 0;
+}
