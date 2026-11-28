@@ -6,6 +6,7 @@
 #include "radio-osi-event.h"
 #include "radio-osi-sem.h"
 #include "radio-osi-task-time.h"
+#include "radio-osi-task.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -34,6 +35,20 @@ static void release(void *ctx, enum radio_class cls, void *p, size_t charge)
     free(p);
 }
 
+struct worker_context { wifi_osi_funcs_t *w; void *queue; void *handle; };
+static void test_worker(void *arg)
+{
+    struct worker_context *c=arg;
+    wifi_osi_funcs_t *w=c->w;
+    assert(w->_task_get_current_task()==c->handle);
+    void *sem=w->_wifi_thread_semphr_get();
+    assert(sem && w->_semphr_give(sem)==1 && w->_semphr_take(sem,0)==1);
+    uint64_t item=UINT64_C(0xfeed1234);
+    assert(w->_queue_send(c->queue,&item,0)==1);
+    w->_task_delete(NULL);
+    abort();
+}
+
 int main(void)
 {
     assert(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL)==0);
@@ -44,6 +59,7 @@ int main(void)
     assert(radio_osi_queue_wire(&w,1000000));
     assert(radio_osi_wifi_queue_wire(&w));
     assert(radio_osi_task_time_wire(&w,1));
+    assert(radio_osi_task_wire(&w,25,0,1));
     assert(!radio_osi_event_wire(&w,1000000,NULL));
     assert(s31_radio_osi_sem_wire(&w,1000));
     assert(w._version==9 && (uint32_t)w._magic==UINT32_C(0xdeadbeaf));
@@ -90,6 +106,18 @@ int main(void)
         assert(w._queue_recv(words[0],&received,0)==1);
         assert(received==UINT64_C(0x1234000000000000)+i);
     }
+    struct worker_context ctx={&w,words[0],NULL};
+    void (*fn)(void *)=test_worker;
+    void *raw;
+    _Static_assert(sizeof(fn)==sizeof(raw),"task entry pointer ABI");
+    memcpy(&raw,&fn,sizeof(raw));
+    assert(w._task_create(raw,"worker",65536,&ctx,23,&ctx.handle)==1);
+    int64_t deadline=w._esp_timer_get_time()+5000000;
+    while (!radio_osi_task_quiescent()) {
+        assert(w._esp_timer_get_time()<deadline);
+        w._task_delay(1);
+    }
+    assert(w._queue_recv(words[0],&received,0)==1 && received==UINT64_C(0xfeed1234));
     void *old=words[0];
     w._wifi_delete_queue(wrapper);
     assert(internal_live==0 && !w._queue_recv(old,&received,0));
