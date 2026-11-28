@@ -7,6 +7,7 @@
 #include "radio-osi-sem.h"
 #include "radio-osi-task-time.h"
 #include "radio-osi-task.h"
+#include "radio-osi-log.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -41,6 +42,7 @@ static void test_worker(void *arg)
     struct worker_context *c=arg;
     wifi_osi_funcs_t *w=c->w;
     assert(w->_task_get_current_task()==c->handle);
+    w->_log_write(3,"worker","OSI worker: %u\n",1u);
     void *sem=w->_wifi_thread_semphr_get();
     assert(sem && w->_semphr_give(sem)==1 && w->_semphr_take(sem,0)==1);
     uint64_t item=UINT64_C(0xfeed1234);
@@ -60,6 +62,7 @@ int main(void)
     assert(radio_osi_wifi_queue_wire(&w));
     assert(radio_osi_task_time_wire(&w,1));
     assert(radio_osi_task_wire(&w,25,0,1));
+    assert(radio_osi_log_wire(&w));
     assert(!radio_osi_event_wire(&w,1000000,NULL));
     assert(s31_radio_osi_sem_wire(&w,1000));
     assert(w._version==9 && (uint32_t)w._magic==UINT32_C(0xdeadbeaf));
