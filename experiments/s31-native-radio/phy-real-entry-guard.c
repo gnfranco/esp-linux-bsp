@@ -295,6 +295,18 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         if(worker_command(S31_PHY_WORKER_CLOCK_PREFLIGHT,NULL) ||
            worker_command(S31_PHY_WORKER_CLOCK_PREFLIGHT,NULL)!=-EALREADY)
             _exit(92);
+#ifdef S31_WORKER_FE_CLOCK
+        long rc=worker_command(S31_PHY_WORKER_FE_CLOCK,NULL);
+        if(rc==-EOPNOTSUPP) {
+            static const char ambiguous[]="S31_BB80_AMBIGUOUS_NO_WRITE\n";
+            (void)write(STDOUT_FILENO,ambiguous,sizeof(ambiguous)-1);
+        } else if(rc || worker_command(S31_PHY_WORKER_FE_CLOCK,NULL)!=-EALREADY)
+            _exit(93);
+        else {
+            static const char passed[]="S31_FE_CLOCK_TRANSITION_PASS\n";
+            (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
+        }
+#endif
 #endif
         static const char marker[]="S31_REAL_ENTRY_RF_PREFIX_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);

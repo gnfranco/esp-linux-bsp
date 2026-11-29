@@ -91,3 +91,8 @@ semantics of BB+80 and PMU low bits (SDK retention is
 not proof), qualify a limited BB observation under
 resource ownership, investigate USB timeout separately.
 No reflash solely for the unrelated boot alert.
+
+Correction from next review: FE+0x400=0x187 is decimal
+391, not decimal 487 (0x1e7). The observed value remains
+correct; it does not yet satisfy the vendor's FE DATA
+store. See NATIVE-WIFI-WORKER-FE-CLOCK-20261129.md.
