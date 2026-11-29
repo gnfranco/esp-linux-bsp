@@ -18,8 +18,9 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3]!="bb-clear": raise ValueError("mode")
+        if sys.argv[3] not in ("bb-clear","fe-off"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
+        if sys.argv[3]=="fe-off": worker_flags.append("-DS31_WORKER_FE_OFF")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
@@ -79,7 +80,10 @@ if "-DS31_WORKER_WRITE" in worker_flags:
     if not m: raise ValueError("FE entry missing")
     fe=int(m[1],16)
     fd=run("objdump","-d","--disassemble=phy_force_txrx_off_new",out/"guard-rv32")
-    for off,insn in ((0x32,"8904a703"),(0x4a,"88e4a823")):
+    expected=((0x32,"8904a703"),(0x4a,"88e4a823"))
+    if "-DS31_WORKER_FE_OFF" in worker_flags:
+        expected+=((0x56,"8904a783"),(0x68,"88f4a823"))
+    for off,insn in expected:
         if not re.search(rf"(?m)^\s*{fe+off:x}:\s+{insn}\s+",fd): raise ValueError("FE PC mismatch")
     (out/"fe-entry.dis").write_text(fd)
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")

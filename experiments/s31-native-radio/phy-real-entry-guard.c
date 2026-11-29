@@ -61,6 +61,9 @@ static volatile sig_atomic_t loaded;
 extern void phy_force_txrx_off_new(int);
 static volatile sig_atomic_t stored, fe_loaded;
 static volatile uint32_t fe_word;
+#ifdef S31_WORKER_FE_OFF
+static volatile sig_atomic_t fe_stage, delays;
+#endif
 #endif
 
 /* Direct Linux syscall, no libc locks or allocation in signal context. */
@@ -127,6 +130,53 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         uc->uc_mcontext.__gregs[0]=pc+4;
         return;
     }
+#ifdef S31_WORKER_FE_OFF
+    if(armed && fe_loaded && !fe_stage && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x4a) {
+        uint32_t value=(uint32_t)uc->uc_mcontext.__gregs[14], bad=0x00800a50;
+        if(value!=0x00800850 || worker_command(S31_PHY_WORKER_FORCE_FE,&bad)!=-EINVAL ||
+           worker_command(S31_PHY_WORKER_FORCE_FE,&value))
+            _exit(82);
+        fe_stage=1;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+    }
+    /* The kernel performed the exact 1us delay before returning the store.
+     * Replace only the matching ROM call, never execute a physical ROM body. */
+    if(armed && fe_stage && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==0x2f80003c && pc==0x2f80003c &&
+       uc->uc_mcontext.__gregs[10]==1) {
+        uintptr_t ra=uc->uc_mcontext.__gregs[1];
+        if(fe_stage==1 && !delays && ra==fe+0x56) {
+            delays=1;uc->uc_mcontext.__gregs[0]=ra;return;
+        }
+        if(fe_stage==2 && delays==1 && ra==fe+0x74) {
+            static const char marker[]="S31_REAL_ENTRY_FE_FORCE_OFF_PASS\n";
+            (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+            _exit(77);
+        }
+        _exit(83);
+    }
+    if(armed && fe_stage==1 && delays==1 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x56) {
+        uint32_t value;
+        if(worker_command(S31_PHY_WORKER_READ_FE,&value)||value!=0x00800850)
+            _exit(84);
+        fe_word=value;
+        uc->uc_mcontext.__gregs[15]=value;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+    }
+    if(armed && fe_stage==1 && delays==1 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x68) {
+        uint32_t value=(uint32_t)uc->uc_mcontext.__gregs[15];
+        if(value!=0x00800a50 || worker_command(S31_PHY_WORKER_FORCE_FE,&value))
+            _exit(85);
+        fe_stage=2;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+    }
+#else
     if(armed && fe_loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
        (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x4a &&
        (uint32_t)uc->uc_mcontext.__gregs[14]==((fe_word & ~0xf00u)|0x800u)) {
@@ -134,6 +184,7 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
     }
+#endif
 #endif
 #endif
     _exit(78);
@@ -163,6 +214,9 @@ static int child(unsigned cpu)
         return 4;
  #ifdef S31_WORKER_WRITE
     if(!map(FE_PAGE,PROT_NONE)) return 18;
+#ifdef S31_WORKER_FE_OFF
+    if(!map(0x2f800000,PROT_NONE)) return 20;
+#endif
 #endif
     memcpy(e+0x1f8,entries,sizeof(entries));
     memcpy(b+0xa82,bodies,sizeof(bodies));

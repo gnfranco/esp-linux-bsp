@@ -9,7 +9,7 @@ import tempfile
 root=pathlib.Path(sys.argv[1])
 source=(root/"drivers/soc/esp32s31-wifi-irq.c").read_text()
 uapi=(root/"include/uapi/linux/esp32s31-phy-worker.h").read_text()
-fn=source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
+fn=source[source.index("static const u32 s31_fe_states[]"):source.index("static void s31_runtime_expiry_work(")]+source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
 prefix=r"""
 #include <assert.h>
 #include <errno.h>
@@ -21,6 +21,7 @@ prefix=r"""
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define U32_MAX UINT32_MAX
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define CAP_SYS_RAWIO 17
 #define SYSTEM_RUNNING 1
 #define S31_CAL_PREPARED 1
@@ -47,7 +48,8 @@ struct s31_prepared_bench {
     void *sys;
     struct backend *b;
     u32 held_fe[3];
-    bool worker_write,worker_bb_checked;
+    bool worker_write,worker_bb_checked,worker_fe_off;
+    unsigned worker_fe_stage;
     void *dev;
 };
 struct file {void *private_data;};
@@ -60,7 +62,7 @@ static struct file file={&w};
 static struct s31_prepared_bench *s31_worker_backend=&p;
 static struct s31_phy_worker *s31_worker_owner=&w;
 static bool s31_icg_bench_fault,privileged;
-static unsigned reads,writes,checks,bad_check,bad_read,now_calls,expire_at;
+static unsigned reads,writes,checks,bad_check,bad_read,now_calls,expire_at,delay_calls;
 static u64 now;
 static bool capable(int cap) {return cap==CAP_SYS_RAWIO && privileged;}
 static struct pid *task_tgid(struct pid *task) {return task;}
@@ -79,14 +81,28 @@ static int s31_start_hold_locked(struct s31_prepared_bench *x)
 static u32 readl(void *addr)
 {assert(addr==sys+0x18/4||addr==fe+0x890/4);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
-{assert(addr==sys+0x18/4 && value==0);++writes;*(u32*)addr=value;}
+{
+    assert((addr==sys+0x18/4 && value==0) ||
+           (addr==fe+0x890/4 && (value==0x00800050 || value==0x00800850 ||
+                               value==0x00800a50 || value==0x00800250)));
+    ++writes;*(u32*)addr=value;
+}
+static void udelay(unsigned usec){assert(usec==1);++delay_calls;}
+static int s31_runtime_fe_sample(struct s31_prepared_bench *x,u32 *sample)
+{
+    if(s31_runtime_verify(x->runtime))return -EIO;
+    sample[0]=fe[0x1c/4];sample[1]=fe[0x28/4];sample[2]=readl(fe+0x890/4);
+    if(sample[2]!=readl(fe+0x890/4))return -EIO;
+    return s31_runtime_verify(x->runtime);
+}
 static void reset(void)
 {
     memset(&r,0,sizeof(r));memset(&w,0,sizeof(w));
     w.tgid=&tg;current=&tg;privileged=true;s31_icg_bench_fault=false;
-    p.worker_write=true;p.worker_bb_checked=false;p.held_fe[2]=fe[0x890/4]=0x00800050;
+    p.worker_write=true;p.worker_bb_checked=false;p.worker_fe_off=true;p.worker_fe_stage=0;
+    p.held_fe[0]=p.held_fe[1]=fe[0x1c/4]=fe[0x28/4]=0;p.held_fe[2]=fe[0x890/4]=0x00800050;
     sys[0x18/4]=0;s31_worker_backend=&p;s31_worker_owner=&w;
-    reads=writes=checks=bad_check=bad_read=now_calls=expire_at=0;now=0;
+    reads=writes=checks=bad_check=bad_read=now_calls=expire_at=delay_calls=0;now=0;
 }
 static long call(unsigned int cmd,u32 *value);
 """
@@ -124,7 +140,38 @@ int main(void)
     ready();assert(call(S31_PHY_WORKER_READ_FE,&x)==-EINVAL&&!writes);
     ready();assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));fe[0x890/4]^=1;
     assert(call(S31_PHY_WORKER_READ_FE,&x)==-EIO&&s31_icg_bench_fault&&writes==1);
-    puts("S31_WORKER_BB_CLEAR_MODEL_PASS 21 negative conditions; fixed zero store only");
+    puts("S31_WORKER_BB_CLEAR_MODEL_PASS 21 negative conditions; fixed zero BB store");
+    const u32 stages[]={0x00800850,0x00800a50};
+    for(unsigned n=1;n<=2;n++){
+        ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
+        for(unsigned i=0;i<n;i++){
+            assert(!call(S31_PHY_WORKER_READ_FE,&x));
+            x=stages[i];assert(!call(S31_PHY_WORKER_FORCE_FE,&x));
+        }
+        assert(p.worker_fe_stage==n && delay_calls==n);
+        now=1000;s31_worker_owner=NULL;
+        assert(!s31_worker_fe_restore(&p));
+        assert(!p.worker_fe_stage && fe[0x890/4]==0x00800050 && delay_calls==n+2);
+    }
+    ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
+    x=stages[0];assert(call(S31_PHY_WORKER_FORCE_FE,&x)==-EINVAL && writes==1);
+    assert(!call(S31_PHY_WORKER_READ_FE,&x));
+    x=stages[1];assert(call(S31_PHY_WORKER_FORCE_FE,&x)==-EINVAL && writes==1);
+    x=stages[0];p.worker_fe_off=false;
+    assert(call(S31_PHY_WORKER_FORCE_FE,&x)==-ENOTTY && writes==1);
+    p.worker_fe_off=true;now=1000;
+    assert(call(S31_PHY_WORKER_FORCE_FE,&x)==-ESTALE && writes==1);
+    for(unsigned i=1;i<=5;i++){
+        ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));assert(!call(S31_PHY_WORKER_READ_FE,&x));
+        x=stages[0];checks=0;bad_check=i;
+        assert(call(S31_PHY_WORKER_FORCE_FE,&x)==-EIO && s31_icg_bench_fault);
+        assert(writes==1+(i>=3));
+        assert(p.worker_fe_stage==(i>=3));
+    }
+    ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));assert(!call(S31_PHY_WORKER_READ_FE,&x));
+    x=stages[0];assert(!call(S31_PHY_WORKER_FORCE_FE,&x));fe[0x890/4]^=1;
+    assert(s31_worker_fe_restore(&p)==-EIO && p.worker_fe_stage==1 && writes==2);
+    puts("S31_WORKER_FE_MODEL_PASS partial/full restore; 10 negative conditions");
 }
 """
 with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
