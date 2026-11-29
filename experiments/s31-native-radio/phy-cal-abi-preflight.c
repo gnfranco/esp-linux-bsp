@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* CPU-only preflight. No register_chipv7_phy invocation or RF access. */
+#define _GNU_SOURCE
 #include <assert.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -113,8 +115,22 @@ static void test_call_abi(void)
 #ifdef S31_ACTUAL_VERSION_LEAF
 extern uint32_t phy_get_rf_cal_version(void);
 #endif
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        cpu_set_t cpus;
+        int cpu;
+        if (strcmp(argv[1], "0") && strcmp(argv[1], "1"))
+            return 2;
+        cpu = argv[1][0] - '0';
+        CPU_ZERO(&cpus);
+        CPU_SET(cpu, &cpus);
+        if (sched_setaffinity(0, sizeof(cpus), &cpus) || sched_getcpu() != cpu)
+            return 3;
+        printf("PHY_CAL_CPU_AFFINITY_PASS cpu=%d\n", cpu);
+    } else if (argc != 1) {
+        return 2;
+    }
     test_storage();
     test_call_abi();
 #ifdef S31_ACTUAL_VERSION_LEAF
