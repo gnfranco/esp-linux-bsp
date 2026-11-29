@@ -1,0 +1,18 @@
+/dts-v1/;
+/plugin/;
+/ {
+    fragment@0 {
+        target-path = "/cpus/cpu@0";
+        __overlay__ {
+            riscv,isa = "rv32imafc_zicsr_zifencei";
+            riscv,isa-extensions = "i", "m", "a", "f", "c", "zicsr", "zifencei";
+        };
+    };
+    fragment@1 {
+        target-path = "/cpus/cpu@1";
+        __overlay__ {
+            riscv,isa = "rv32imafc_zicsr_zifencei";
+            riscv,isa-extensions = "i", "m", "a", "f", "c", "zicsr", "zifencei";
+        };
+    };
+};
