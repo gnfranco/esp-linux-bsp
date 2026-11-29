@@ -305,6 +305,13 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         else {
             static const char passed[]="S31_FE_CLOCK_TRANSITION_PASS\n";
             (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
+#ifdef S31_WORKER_CLOCK_PAIR
+            if(worker_command(S31_PHY_WORKER_CLOCK_PAIR,NULL) ||
+               worker_command(S31_PHY_WORKER_CLOCK_PAIR,NULL)!=-EALREADY)
+                _exit(94);
+            static const char pair[]="S31_CLOCK_PAIR_TRANSITION_PASS\n";
+            (void)write(STDOUT_FILENO,pair,sizeof(pair)-1);
+#endif
         }
 #endif
 #endif
