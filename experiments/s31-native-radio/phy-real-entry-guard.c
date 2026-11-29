@@ -30,6 +30,8 @@
 #define STATE 0x2f07f000u
 #define MMIO  0x20109000u
 #define EXPECTED_FAULT 0x20109c18u
+#define FE_PAGE 0x20100000u
+#define FE_FAULT 0x20100890u
 
 extern unsigned char phy_param[492];
 extern const esp_phy_init_data_t phy_init_data;
@@ -55,12 +57,17 @@ static volatile sig_atomic_t armed;
 static int worker_fd;
 static volatile uint32_t observed_word;
 static volatile sig_atomic_t loaded;
+#ifdef S31_WORKER_WRITE
+extern void phy_force_txrx_off_new(int);
+static volatile sig_atomic_t stored, fe_loaded;
+static volatile uint32_t fe_word;
+#endif
 
 /* Direct Linux syscall, no libc locks or allocation in signal context. */
-static long worker_read(uint32_t *value)
+static long worker_command(unsigned long cmd, uint32_t *value)
 {
     register long a0 __asm__("a0")=worker_fd;
-    register long a1 __asm__("a1")=S31_PHY_WORKER_READ_BB;
+    register long a1 __asm__("a1")=cmd;
     register long a2 __asm__("a2")=(long)value;
     register long a7 __asm__("a7")=SYS_ioctl;
     __asm__ volatile("ecall" : "+r"(a0) : "r"(a1),"r"(a2),"r"(a7) : "memory");
@@ -76,7 +83,7 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         (uintptr_t)si->si_addr==EXPECTED_FAULT && pc==expected) {
 #ifdef S31_WORKER_MEDIATED
         uint32_t value;
-        if(loaded || worker_read(&value))
+        if(loaded || worker_command(S31_PHY_WORKER_READ_BB,&value))
             _exit(79);
         observed_word=value;
         loaded=1;
@@ -93,10 +100,41 @@ static void fault(int sig, siginfo_t *si, void *ctx)
     if(armed && loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
        (uintptr_t)si->si_addr==EXPECTED_FAULT && pc==expected+12 &&
        (uint32_t)uc->uc_mcontext.__gregs[15]==(observed_word & ~2u)) {
+#ifdef S31_WORKER_WRITE
+        uint32_t value=(uint32_t)uc->uc_mcontext.__gregs[15], bad=2;
+        if(stored || value || worker_command(S31_PHY_WORKER_CLEAR_BB,&bad)!=-EINVAL ||
+           worker_command(S31_PHY_WORKER_CLEAR_BB,&value) ||
+           worker_command(S31_PHY_WORKER_CLEAR_BB,&value)!=-EALREADY)
+            _exit(80);
+        stored=1;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+#else
         static const char marker[]="S31_REAL_ENTRY_MEDIATED_LOAD_STORE_GUARD_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
+#endif
     }
+#ifdef S31_WORKER_WRITE
+    uintptr_t fe=(uintptr_t)phy_force_txrx_off_new;
+    if(armed && stored && !fe_loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x32) {
+        uint32_t value;
+        if(worker_command(S31_PHY_WORKER_READ_FE,&value))
+            _exit(81);
+        fe_word=value;fe_loaded=1;
+        uc->uc_mcontext.__gregs[14]=value; /* lw a4 */
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+    }
+    if(armed && fe_loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x4a &&
+       (uint32_t)uc->uc_mcontext.__gregs[14]==((fe_word & ~0xf00u)|0x800u)) {
+        static const char marker[]="S31_REAL_ENTRY_BB_STORE_FE_LOAD_GUARD_PASS\n";
+        (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+        _exit(77);
+    }
+#endif
 #endif
     _exit(78);
 }
@@ -123,6 +161,9 @@ static int child(unsigned cpu)
     unsigned char *s=map(STATE,PROT_READ|PROT_WRITE);
     if(!e||!b||!s||!map(MMIO,PROT_NONE))
         return 4;
+ #ifdef S31_WORKER_WRITE
+    if(!map(FE_PAGE,PROT_NONE)) return 18;
+#endif
     memcpy(e+0x1f8,entries,sizeof(entries));
     memcpy(b+0xa82,bodies,sizeof(bodies));
     memcpy(s+0x944,table,sizeof(table));
@@ -175,6 +216,12 @@ static int child(unsigned cpu)
         return 15;
     if(ioctl(worker_fd,S31_PHY_WORKER_START)!=-1 || errno!=EALREADY)
         return 16;
+#ifdef S31_WORKER_WRITE
+    word=0;
+    if(ioctl(worker_fd,S31_PHY_WORKER_CLEAR_BB,&word)!=-1 || errno!=EINVAL ||
+       ioctl(worker_fd,S31_PHY_WORKER_READ_FE,&word)!=-1 || errno!=EINVAL)
+        return 19;
+#endif
     puts("S31_PHY_WORKER_NEGATIVE_PASS");
 #endif
     alarm(5);

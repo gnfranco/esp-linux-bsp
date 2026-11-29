@@ -13,10 +13,13 @@ src=pathlib.Path(__file__).resolve().parent
 out=pathlib.Path(sys.argv[1]).resolve()
 out.mkdir(mode=0o700)
 worker_flags=[]
-if len(sys.argv)==3:
+if len(sys.argv) in (3,4):
     uapi=pathlib.Path(sys.argv[2]).resolve()/"include/uapi/linux/esp32s31-phy-worker.h"
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
+    if len(sys.argv)==4:
+        if sys.argv[3]!="bb-clear": raise ValueError("mode")
+        worker_flags.append("-DS31_WORKER_WRITE")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
@@ -71,6 +74,14 @@ if not m: raise ValueError("real entry missing")
 pc=int(m[1],16)+0x6c
 if not re.search(rf"(?m)^\s*{pc:x}:\s+c1872783\s+lw",dis): raise ValueError("first fault PC mismatch")
 if not re.search(rf"(?m)^\s*{pc+12:x}:\s+c0f72c23\s+sw",dis): raise ValueError("store guard PC mismatch")
+if "-DS31_WORKER_WRITE" in worker_flags:
+    m=re.search(r"(?m)^([0-9a-f]+) [0-9a-f]+ T phy_force_txrx_off_new$",symbols)
+    if not m: raise ValueError("FE entry missing")
+    fe=int(m[1],16)
+    fd=run("objdump","-d","--disassemble=phy_force_txrx_off_new",out/"guard-rv32")
+    for off,insn in ((0x32,"8904a703"),(0x4a,"88e4a823")):
+        if not re.search(rf"(?m)^\s*{fe+off:x}:\s+{insn}\s+",fd): raise ValueError("FE PC mismatch")
+    (out/"fe-entry.dis").write_text(fd)
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()
