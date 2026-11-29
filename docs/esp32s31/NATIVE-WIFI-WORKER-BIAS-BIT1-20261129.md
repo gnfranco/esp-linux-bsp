@@ -59,3 +59,29 @@ A separate previously qualified BIAS read-only run is used
 to check post-reset digital baseline; this is not electrical
 proof. Add failure-only stage diagnostics before any further
 changed-value attempt; preserve full grant checks and quarantine.
+
+## Post-reset digital recovery and next diagnostic
+
+Independent rerun of previously qualified BIAS read-only
+profile Linux f2d3c378d271, with no BIAS slave writes,
+confirmed reg0=0x77 and reg1=0x77 on both harts, final
+BBPLL latch 0x00c10866. Dwell 1104/1109/1019ms;
+cumulative SAR 3113/6159/6500. Candidate rc=0, rollback
+exact two spans and five slots verified, stable runtime
+PASS, UART free, FINAL_STATUS=0. Archive SHA256
+9750de9f2dcd7d6af3f3e36c1754543984f4801fa428697dcfde0f8942675d8e.
+Both private copies verified. This establishes post-reset
+readback baseline, not successful in-lease reversal or
+absence of analog effects. Board remains on stable image.
+
+Linux diagnostic follow-up f35defc55a92129a4987b00902428e54c3249279
+adds failure-only phase/command/latch, time margin and
+sample/clock mismatch messages, without extra MMIO or
+relaxation of guard predicates. Checkpatch strict 0/0/0,
+11 model groups normal+ASan/UBSan PASS, kernel build PASS.
+Diagnostic XIP SHA256
+8fb79bb7d481b4a6e6f3a6aa03e94fdf334c4e861491e05badc4c98c1adc04dc.
+Not flashed or physically tested. Next: qualify full-check
+path on unchanged BIAS values as a control; localize the
+failure and review before any further changed-value attempt.
+PMU reserved nibble and RF initialization remain blocked.
