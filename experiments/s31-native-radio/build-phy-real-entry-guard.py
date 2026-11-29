@@ -12,6 +12,13 @@ base=home/"deps/s31-research/wifi-first-20261127"
 src=pathlib.Path(__file__).resolve().parent
 out=pathlib.Path(sys.argv[1]).resolve()
 out.mkdir(mode=0o700)
+worker_flags=[]
+if len(sys.argv)==3:
+    uapi=pathlib.Path(sys.argv[2]).resolve()/"include/uapi/linux/esp32s31-phy-worker.h"
+    (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
+    worker_flags=["-DS31_WORKER_MEDIATED"]
+elif len(sys.argv)!=2:
+    raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
 closure=base/"phy-critical-hooks-01/repro-01/closure-overridden.o"
 private=base/"codex-phy-entry-02/supervisor/components/esp_phy/include/esp_private/phy.h"
@@ -51,7 +58,7 @@ for n in sorted(names-local):
 run("objcopy","--remove-section=.eh_frame","--remove-section=.rela.eh_frame",closure,out/"closure-test.o")
 arch=["-march=rv32imafc","-mabi=ilp32f"]
 run("gcc",*arch,"-std=c11","-O2","-Wall","-Wextra","-Werror","-static","-no-pie","-mno-relax","-pthread",
-    "-I"+str(out),"-I"+str(data/"include"),"-I"+str(header.parent),
+    *worker_flags,"-I"+str(out),"-I"+str(data/"include"),"-I"+str(header.parent),
     src/"phy-real-entry-guard.c",out/"closure-test.o",data/"rv32-0.o",
     "-Wl,--no-relax,-Map,guard.map",*[f"-Wl,--defsym={n}=0x{v:08x}" for n,v in assign.items()],
     "-o",out/"guard-rv32")
@@ -63,6 +70,7 @@ m=re.search(r"(?m)^([0-9a-f]+) [0-9a-f]+ T register_chipv7_phy$",symbols)
 if not m: raise ValueError("real entry missing")
 pc=int(m[1],16)+0x6c
 if not re.search(rf"(?m)^\s*{pc:x}:\s+c1872783\s+lw",dis): raise ValueError("first fault PC mismatch")
+if not re.search(rf"(?m)^\s*{pc+12:x}:\s+c0f72c23\s+sw",dis): raise ValueError("store guard PC mismatch")
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()

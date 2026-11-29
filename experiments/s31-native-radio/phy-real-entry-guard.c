@@ -13,6 +13,12 @@
 #include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
+#ifdef S31_WORKER_MEDIATED
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include "worker-uapi.h"
+#endif
 #include "esp_phy_init.h"
 #include "cal-entry-decl.h"
 #include "resources/radio-phy-critical.h"
@@ -45,6 +51,22 @@ struct guarded_cal {
 static struct guarded_cal cal;
 static esp_phy_init_data_t input;
 static volatile sig_atomic_t armed;
+#ifdef S31_WORKER_MEDIATED
+static int worker_fd;
+static volatile uint32_t observed_word;
+static volatile sig_atomic_t loaded;
+
+/* Direct Linux syscall, no libc locks or allocation in signal context. */
+static long worker_read(uint32_t *value)
+{
+    register long a0 __asm__("a0")=worker_fd;
+    register long a1 __asm__("a1")=S31_PHY_WORKER_READ_BB;
+    register long a2 __asm__("a2")=(long)value;
+    register long a7 __asm__("a7")=SYS_ioctl;
+    __asm__ volatile("ecall" : "+r"(a0) : "r"(a1),"r"(a2),"r"(a7) : "memory");
+    return a0;
+}
+#endif
 static void fault(int sig, siginfo_t *si, void *ctx)
 {
     ucontext_t *uc=ctx;
@@ -52,10 +74,30 @@ static void fault(int sig, siginfo_t *si, void *ctx)
     uintptr_t expected=(uintptr_t)register_chipv7_phy+0x6c;
     if (armed && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
         (uintptr_t)si->si_addr==EXPECTED_FAULT && pc==expected) {
+#ifdef S31_WORKER_MEDIATED
+        uint32_t value;
+        if(loaded || worker_read(&value))
+            _exit(79);
+        observed_word=value;
+        loaded=1;
+        uc->uc_mcontext.__gregs[15]=value; /* emulate lw a5 */
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+#else
         static const char marker[]="S31_REAL_ENTRY_FIRST_MMIO_GUARD_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
+#endif
     }
+#ifdef S31_WORKER_MEDIATED
+    if(armed && loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==EXPECTED_FAULT && pc==expected+12 &&
+       (uint32_t)uc->uc_mcontext.__gregs[15]==(observed_word & ~2u)) {
+        static const char marker[]="S31_REAL_ENTRY_MEDIATED_LOAD_STORE_GUARD_PASS\n";
+        (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+        _exit(77);
+    }
+#endif
     _exit(78);
 }
 static unsigned char *map(uintptr_t addr,int prot)
@@ -108,6 +150,33 @@ static int child(unsigned cpu)
     radio_phy_test_scope_enter();
     printf("S31_REAL_ENTRY_CPU cpu=%u\n",cpu);
     fflush(stdout);
+#ifdef S31_WORKER_MEDIATED
+    worker_fd=open("/dev/s31-phy-worker",O_RDONLY|O_CLOEXEC);
+    if(worker_fd<0)
+        return 9;
+    uint32_t word;
+    if(ioctl(worker_fd,S31_PHY_WORKER_READ_BB,&word)!=-1 || errno!=ESTALE)
+        return 10;
+    int sysfs=open("/sys/devices/esp32s31-wifi-irq-owner/hold_once",O_WRONLY|O_CLOEXEC);
+    if(sysfs<0 || write(sysfs,"1",1)!=-1 || errno!=EBUSY || close(sysfs))
+        return 17;
+    int second=open("/dev/s31-phy-worker",O_RDONLY|O_CLOEXEC);
+    if(second>=0 || errno!=EBUSY)
+        return 11;
+    if(ioctl(worker_fd,_IO(0xb7,0x7f))!=-1 || errno!=ENOTTY)
+        return 12;
+    pid_t other=fork();
+    int status;
+    if(other<0) return 13;
+    if(!other) _exit(ioctl(worker_fd,S31_PHY_WORKER_START)==-1 && errno==EPERM ? 0 : 1);
+    if(waitpid(other,&status,0)!=other || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 14;
+    if(ioctl(worker_fd,S31_PHY_WORKER_START))
+        return 15;
+    if(ioctl(worker_fd,S31_PHY_WORKER_START)!=-1 || errno!=EALREADY)
+        return 16;
+    puts("S31_PHY_WORKER_NEGATIVE_PASS");
+#endif
     alarm(5);
     armed=1;
     (void)register_chipv7_phy(&input,&cal.data,PHY_RF_CAL_FULL);
@@ -125,8 +194,25 @@ int main(void)
         if(!pid) _exit(child(i));
         if(waitpid(pid,&status,0)!=pid||!WIFEXITED(status)||WEXITSTATUS(status)!=77)
             return 2;
+#ifdef S31_WORKER_MEDIATED
+        /* The kernel, not this exiting worker, owns the deadline. */
+        sleep(2);
+#endif
     }
+#ifdef S31_WORKER_MEDIATED
+    int fd=open("/dev/s31-phy-worker",O_RDONLY|O_CLOEXEC);
+    uint32_t value;
+    if(fd<0 || ioctl(fd,S31_PHY_WORKER_START))
+        return 3;
+    sleep(2);
+    if(ioctl(fd,S31_PHY_WORKER_READ_BB,&value)!=-1 || errno!=ESTALE ||
+       ioctl(fd,S31_PHY_WORKER_START)!=-1 || errno!=EALREADY || close(fd))
+        return 4;
+    puts("S31_PHY_WORKER_EXPIRY_PASS");
+    puts("S31_REAL_ENTRY_MEDIATED_BOTH_HARTS_PASS");
+#else
     puts("S31_REAL_ENTRY_GUARDED_BOTH_HARTS_PASS");
+#endif
     puts("RF_EXECUTION_ALLOWED=false");
     return 0;
 }
