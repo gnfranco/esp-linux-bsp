@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Link real entry for CPU-only, first-MMIO-fault test; not RF calibration."""
+import hashlib
+import pathlib
+import re
+import subprocess
+import sys
+
+home=pathlib.Path.home()
+base=home/"deps/s31-research/wifi-first-20261127"
+src=pathlib.Path(__file__).resolve().parent
+out=pathlib.Path(sys.argv[1]).resolve()
+out.mkdir(mode=0o700)
+prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
+closure=base/"phy-critical-hooks-01/repro-01/closure-overridden.o"
+private=base/"codex-phy-entry-02/supervisor/components/esp_phy/include/esp_private/phy.h"
+header=base/"phy-resource-sources-02/components/esp_phy/include/esp_phy_init.h"
+data=base/"phy-critical-hooks-01/review/init-data-01"
+manifest=base/"rom-sources.tsv"
+pins={closure:"6b5fc17801fc6c47df50cda6dcf562a18a63c3e6f8a0a170af0917e26b5adcf3",
+      private:"8c6ebdc8cf88b1d05dfd85c53c291a89a0d0b16b0cd90db9cc1eadfc08add4fd",
+      header:"c872f340de7a88f306d8bca90697b03f86834c956ab13b1b3893294e12cf95f9",
+      manifest:"ee1ac73f713526b2a5ac051d1f074b8a3f6a4ef39dd6a1755d1a5d8956a5659d",
+      data/"rv32-0.o":"89471c942bb1aea042427d03f98d9f77d484adff28934a56291cefe4f073b3f2"}
+for p,d in pins.items():
+    if hashlib.sha256(p.read_bytes()).hexdigest()!=d: raise ValueError("pin "+str(p))
+def run(tool,*args):
+    return subprocess.check_output([prefix+tool,*map(str,args)],text=True,cwd=out)
+(out/"cal-entry-decl.h").write_text(re.search(r"(?m)^int register_chipv7_phy\([^;]+\);",private.read_text())[0]+"\n")
+maps={}
+for row in manifest.read_text().splitlines():
+    blob,name=row.split("\t");raw=(base/"rom-maps"/name).read_bytes()
+    if hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()!=blob:
+        raise ValueError("ROM pin")
+    for n,v in re.findall(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(0x[0-9a-fA-F]+)\s*;",raw.decode()):
+        maps.setdefault(n,set()).add(int(v,16))
+names={x.split()[-1] for x in run("nm","-u",closure).splitlines()}
+# Prefer native Linux libc and libgcc for ordinary services.
+local={n for n in names if n.startswith(("pthread_","__"))}
+local|={"abort","fflush","flockfile","funlockfile","memcpy","memset","sprintf","stderr","vfprintf"}
+if not local<=names: raise ValueError("local inventory")
+assign={}
+for n in sorted(names-local):
+    v=maps.get(n,set())
+    if len(v)!=1: raise ValueError("ROM unresolved or ambiguous "+n)
+    a=next(iter(v))
+    if not (0x2f800000<=a<0x2f850000 or 0x2f07afb0<=a<0x2f080000): raise ValueError("ROM range "+n)
+    assign[n]=a
+(out/"rom.ld").write_text("".join(f"{n} = 0x{v:08x};\n" for n,v in assign.items()))
+run("objcopy","--remove-section=.eh_frame","--remove-section=.rela.eh_frame",closure,out/"closure-test.o")
+arch=["-march=rv32imafc","-mabi=ilp32f"]
+run("gcc",*arch,"-std=c11","-O2","-Wall","-Wextra","-Werror","-static","-no-pie","-mno-relax","-pthread",
+    "-I"+str(out),"-I"+str(data/"include"),"-I"+str(header.parent),
+    src/"phy-real-entry-guard.c",out/"closure-test.o",data/"rv32-0.o",
+    "-Wl,--no-relax,-Map,guard.map",*[f"-Wl,--defsym={n}=0x{v:08x}" for n,v in assign.items()],
+    "-o",out/"guard-rv32")
+if run("nm","-u",out/"guard-rv32").strip(): raise ValueError("undefined")
+dis=run("objdump","-d","--disassemble=register_chipv7_phy",out/"guard-rv32")
+(out/"entry.dis").write_text(dis)
+symbols=run("nm","-S",out/"guard-rv32")
+m=re.search(r"(?m)^([0-9a-f]+) [0-9a-f]+ T register_chipv7_phy$",symbols)
+if not m: raise ValueError("real entry missing")
+pc=int(m[1],16)+0x6c
+if not re.search(rf"(?m)^\s*{pc:x}:\s+c1872783\s+lw",dis): raise ValueError("first fault PC mismatch")
+if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
+# Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
+loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()
+       if line.strip().startswith("LOAD ")]
+if len(loads)!=2 or any(int(x[2],16)<0x10000 or int(x[2],16)+int(x[5],16)>0x100000
+                        or ("W" in x[6:-1] and "E" in x[6:-1]) for x in loads):
+    raise ValueError("unexpected load mapping")
+for n in ("phy_i2c_enter_critical","phy_i2c_exit_critical","phy_enter_critical","phy_exit_critical"):
+    if not re.search(rf"(?m)^[0-9a-f]+ [0-9a-f]+ T {n}$",symbols):
+        raise ValueError("missing strong callback "+n)
+if not re.search(r"(?m)^[0-9a-f]+ 0*80 R phy_init_data$",symbols):
+    raise ValueError("init data ABI")
+if len(assign)!=122:
+    raise ValueError("ROM inventory changed")
+print("S31_REAL_ENTRY_LINK_PASS",len(assign),"ROM assignments; first guarded PC",hex(pc))
+run("strip","-o",out/"guard-rv32-stripped",out/"guard-rv32")
+with (out/"guard-rv32.gz").open("xb") as f:
+    subprocess.run(["gzip","-n","-9","-c",str(out/"guard-rv32-stripped")],stdout=f,check=True)
+for p in ("guard-rv32-stripped","guard-rv32.gz"):
+    print(p,hashlib.sha256((out/p).read_bytes()).hexdigest())
+print("RF_EXECUTION_ALLOWED=false")
