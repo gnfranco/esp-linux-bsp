@@ -18,9 +18,10 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3] not in ("bb-clear","fe-off"): raise ValueError("mode")
+        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
-        if sys.argv[3]=="fe-off": worker_flags.append("-DS31_WORKER_FE_OFF")
+        if sys.argv[3] in ("fe-off","freq-reset"): worker_flags.append("-DS31_WORKER_FE_OFF")
+        if sys.argv[3]=="freq-reset": worker_flags.append("-DS31_WORKER_FREQ")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
@@ -86,6 +87,16 @@ if "-DS31_WORKER_WRITE" in worker_flags:
     for off,insn in expected:
         if not re.search(rf"(?m)^\s*{fe+off:x}:\s+{insn}\s+",fd): raise ValueError("FE PC mismatch")
     (out/"fe-entry.dis").write_text(fd)
+if "-DS31_WORKER_FREQ" in worker_flags:
+    for off,sym in ((0x88,"phy_freq_module_resetn"),(0x90,"phy_dis_hw_set_freq"),(0x98,"phy_i2c_master_reset")):
+        if not re.search(rf"(?m)^\s*{pc-0x6c+off:x}:\s+[0-9a-f]+\s+jalr\s+.*<{sym}>",dis):
+            raise ValueError("ROM call site "+sym)
+    m=re.search(r"(?m)^([0-9a-f]+) [0-9a-f]+ T phy_get_xtal_freq$",symbols)
+    if not m: raise ValueError("XTAL entry missing")
+    xd=run("objdump","-d","--disassemble=phy_get_xtal_freq",out/"guard-rv32")
+    if not re.search(rf"(?m)^\s*{int(m[1],16)+0x2a:x}:\s+571c\s+lw",xd):
+        raise ValueError("XTAL guard")
+    (out/"xtal-entry.dis").write_text(xd)
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()

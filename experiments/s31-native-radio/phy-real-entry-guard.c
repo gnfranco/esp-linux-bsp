@@ -63,6 +63,10 @@ static volatile sig_atomic_t stored, fe_loaded;
 static volatile uint32_t fe_word;
 #ifdef S31_WORKER_FE_OFF
 static volatile sig_atomic_t fe_stage, delays;
+#ifdef S31_WORKER_FREQ
+extern void phy_get_xtal_freq(void);
+static volatile sig_atomic_t freq_stage;
+#endif
 #endif
 #endif
 
@@ -151,9 +155,13 @@ static void fault(int sig, siginfo_t *si, void *ctx)
             delays=1;uc->uc_mcontext.__gregs[0]=ra;return;
         }
         if(fe_stage==2 && delays==1 && ra==fe+0x74) {
+#ifdef S31_WORKER_FREQ
+            delays=2;uc->uc_mcontext.__gregs[0]=ra;return;
+#else
             static const char marker[]="S31_REAL_ENTRY_FE_FORCE_OFF_PASS\n";
             (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
             _exit(77);
+#endif
         }
         _exit(83);
     }
@@ -176,6 +184,45 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         uc->uc_mcontext.__gregs[0]=pc+4;
         return;
     }
+#ifdef S31_WORKER_FREQ
+    /* Three unimplemented ROM entries on the private RX page contain
+     * only zero/illegal instructions. Check the exact call site and order.
+     * The kernel performs the restricted physical operation, not ROM code.
+     */
+    if(armed && fe_stage==2 && delays==2 && sig==SIGILL &&
+       si->si_code==ILL_ILLOPC && (uintptr_t)si->si_addr==pc) {
+        uintptr_t ra=uc->uc_mcontext.__gregs[1];
+        uintptr_t entry=(uintptr_t)register_chipv7_phy;
+        unsigned long cmd=0;
+        if(!freq_stage && pc==0x2f80127c && ra==entry+0x8c)
+            cmd=S31_PHY_WORKER_FREQ_RESET;
+        else if(freq_stage==1 && pc==0x2f8012ac && ra==entry+0x94)
+            cmd=S31_PHY_WORKER_FREQ_DISABLE;
+        else if(freq_stage==2 && pc==0x2f80122c && ra==entry+0x9c)
+            cmd=S31_PHY_WORKER_ANA_IDLE;
+        if(!cmd || worker_command(cmd,NULL) ||
+           worker_command(cmd,NULL)!=-EINVAL)
+            _exit(86);
+        freq_stage++;
+        uc->uc_mcontext.__gregs[0]=ra;
+        return;
+    }
+    if(armed && freq_stage==3 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==0x2010f028 &&
+       pc==(uintptr_t)phy_get_xtal_freq+0x2a) {
+        const unsigned char *data=(const unsigned char *)&input;
+        if(phy_param[78]!=data[0] || phy_param[79]!=0 ||
+           uc->uc_mcontext.__gregs[10]!=40)
+            _exit(87);
+        for(unsigned i=0;i<18;i++)
+            if(phy_param[80+i]!=data[2+i]) _exit(87);
+        for(unsigned i=0;i<16;i++)
+            if(cal.before[i]!=0x5a || cal.after[i]!=0xa5) _exit(87);
+        static const char marker[]="S31_REAL_ENTRY_FREQ_ANA_IDLE_INIT_PASS\n";
+        (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+        _exit(77);
+    }
+#endif
 #else
     if(armed && fe_loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
        (uintptr_t)si->si_addr==FE_FAULT && pc==fe+0x4a &&
@@ -216,6 +263,9 @@ static int child(unsigned cpu)
     if(!map(FE_PAGE,PROT_NONE)) return 18;
 #ifdef S31_WORKER_FE_OFF
     if(!map(0x2f800000,PROT_NONE)) return 20;
+#ifdef S31_WORKER_FREQ
+    if(!map(0x2010f000,PROT_NONE)) return 21;
+#endif
 #endif
 #endif
     memcpy(e+0x1f8,entries,sizeof(entries));
@@ -233,6 +283,10 @@ static int child(unsigned cpu)
     sigemptyset(&sa.sa_mask);
     if(sigaction(SIGSEGV,&sa,NULL))
         return 6;
+#ifdef S31_WORKER_FREQ
+    if(sigaction(SIGILL,&sa,NULL))
+        return 22;
+#endif
     memset(&cal,0,sizeof(cal));
     memset(cal.before,0x5a,sizeof(cal.before));
     memset(cal.after,0xa5,sizeof(cal.after));
@@ -275,6 +329,12 @@ static int child(unsigned cpu)
     if(ioctl(worker_fd,S31_PHY_WORKER_CLEAR_BB,&word)!=-1 || errno!=EINVAL ||
        ioctl(worker_fd,S31_PHY_WORKER_READ_FE,&word)!=-1 || errno!=EINVAL)
         return 19;
+#endif
+#ifdef S31_WORKER_FREQ
+    if(ioctl(worker_fd,S31_PHY_WORKER_FREQ_RESET)!=-1 || errno!=EINVAL ||
+       ioctl(worker_fd,S31_PHY_WORKER_FREQ_DISABLE)!=-1 || errno!=EINVAL ||
+       ioctl(worker_fd,S31_PHY_WORKER_ANA_IDLE)!=-1 || errno!=EINVAL)
+        return 23;
 #endif
     puts("S31_PHY_WORKER_NEGATIVE_PASS");
 #endif
