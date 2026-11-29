@@ -18,16 +18,20 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): raise ValueError("mode")
+        mode=sys.argv[3]
+        if mode=="bias-test":
+            worker_flags.append("-DS31_WORKER_BIAS_TEST")
+            mode="bias-read"
+        if mode not in ("bb-clear","fe-off","freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
-        if sys.argv[3] in ("fe-off","freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FE_OFF")
-        if sys.argv[3] in ("freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FREQ")
-        if sys.argv[3] in ("xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_XTAL")
-        if sys.argv[3] in ("rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_RF_PREFIX")
-        if sys.argv[3] in ("clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_CLOCK_AUDIT")
-        if sys.argv[3] in ("fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FE_CLOCK")
-        if sys.argv[3] in ("clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_CLOCK_PAIR")
-        if sys.argv[3]=="bias-read": worker_flags.append("-DS31_WORKER_BIAS_READ")
+        if mode in ("fe-off","freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FE_OFF")
+        if mode in ("freq-reset","xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FREQ")
+        if mode in ("xtal","rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_XTAL")
+        if mode in ("rf-prefix","clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_RF_PREFIX")
+        if mode in ("clock-audit","fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_CLOCK_AUDIT")
+        if mode in ("fe-clock","clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_FE_CLOCK")
+        if mode in ("clock-pair","bias-read"): worker_flags.append("-DS31_WORKER_CLOCK_PAIR")
+        if mode=="bias-read": worker_flags.append("-DS31_WORKER_BIAS_READ")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")

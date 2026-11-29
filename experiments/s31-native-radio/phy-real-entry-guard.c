@@ -317,6 +317,13 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 _exit(95);
             static const char bias[]="S31_BIAS_READ_PASS\n";
             (void)write(STDOUT_FILENO,bias,sizeof(bias)-1);
+#ifdef S31_WORKER_BIAS_TEST
+            if(worker_command(S31_PHY_WORKER_BIAS_TEST,NULL) ||
+               worker_command(S31_PHY_WORKER_BIAS_TEST,NULL)!=-EALREADY)
+                _exit(96);
+            static const char trial[]="S31_BIAS_TEST_PASS\n";
+            (void)write(STDOUT_FILENO,trial,sizeof(trial)-1);
+#endif
 #endif
 #endif
         }
