@@ -311,6 +311,13 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 _exit(94);
             static const char pair[]="S31_CLOCK_PAIR_TRANSITION_PASS\n";
             (void)write(STDOUT_FILENO,pair,sizeof(pair)-1);
+#ifdef S31_WORKER_BIAS_READ
+            if(worker_command(S31_PHY_WORKER_BIAS_READ,NULL) ||
+               worker_command(S31_PHY_WORKER_BIAS_READ,NULL)!=-EALREADY)
+                _exit(95);
+            static const char bias[]="S31_BIAS_READ_PASS\n";
+            (void)write(STDOUT_FILENO,bias,sizeof(bias)-1);
+#endif
 #endif
         }
 #endif

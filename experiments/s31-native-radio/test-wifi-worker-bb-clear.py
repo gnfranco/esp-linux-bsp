@@ -10,6 +10,10 @@ root=pathlib.Path(sys.argv[1])
 source=(root/"drivers/soc/esp32s31-wifi-irq.c").read_text()
 uapi=(root/"include/uapi/linux/esp32s31-phy-worker.h").read_text()
 fn=source[source.index("static const u32 s31_fe_states[]"):source.index("static void s31_runtime_expiry_work(")]+source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
+ana_defs=source[source.index("#define S31_ANA_DATE"):source.index("static bool s31_ana_idle(")]
+ana_enum=source[source.rindex("enum s31_ana_observed {",0,source.index("S31_ANA_OBS_DATE,")):source.index("static bool s31_prepared_ana_samples_match(")]
+ana_sample=source[source.index("static bool s31_prepared_ana_samples_match("):source.index("/*\n * The control windows")]
+ana_reference=source[source.index("static bool s31_runtime_bbpll_result("):source.index("static bool s31_runtime_ana_step(")]
 prefix=r"""
 #include <assert.h>
 #include <errno.h>
@@ -18,37 +22,47 @@ prefix=r"""
 #include <stdio.h>
 #include <string.h>
 #define __user
+#define __iomem
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define U32_MAX UINT32_MAX
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define BIT(n) (1u<<(n))
 #define S31_LP_XTAL_MHZ 127u
-#define S31_ANA_OBS_COUNT 9
+#define GENMASK(h,l) ((UINT32_MAX << (l)) & (UINT32_MAX >> (31-(h))))
+#define lockdep_assert_held(m) assert(*(m))
 #define CAP_SYS_RAWIO 17
 #define SYSTEM_RUNNING 1
 #define S31_CAL_PREPARED 1
 #define dev_info(...) ((void)0)
+#define dev_err(...) ((void)0)
 static int system_state=SYSTEM_RUNNING;
 static int s31_icg_bench_lock;
 struct pid { int id; };
 static struct pid tg={1}, foreign={2};
 static struct pid *current=&tg;
+""" + ana_defs + ana_enum + r"""
 struct s31_phy_worker {
     struct pid *tgid;
     u64 generation;
     bool started, bb_read, bb_written, fe_read, ana_idle, xtal_read, xtal_written;
     bool rf_read,rf_written,clock_seen,fe_clock_seen,clock_pair_seen;
+    bool bias_read_seen;
     u32 bb_value;
+};
+struct s31_prepared_session {
+    struct { unsigned phase; struct {u64 generation;} live; } lease;
 };
 struct s31_runtime {
     bool closed;
-    struct { struct { unsigned phase; struct {u64 generation;} live; } lease; } session;
+    struct s31_prepared_session session;
     u64 deadline_ms;
 };
 struct backend {void *fe,*pmu,*ana,*bb80;};
 struct s31_prepared_bench {
     struct s31_runtime *runtime;
+    struct s31_prepared_session session;
+    bool runtime_enabled,worker_bias_read;
     void *sys,*lp;
     u32 xtal;
     struct backend *b;
@@ -79,9 +93,18 @@ static struct s31_prepared_bench *s31_worker_backend=&p;
 static struct s31_phy_worker *s31_worker_owner=&w;
 static bool s31_icg_bench_fault,privileged;
 static unsigned reads,writes,checks,bad_check,bad_read,now_calls,expire_at,delay_calls;
-static bool ana_drift;
+static bool ana_drift, model_ana, grant_lost;
+enum bias_fault { BIAS_OK, BIAS_ECHO, BIAS_BUSY, BIAS_REPEAT, BIAS_DEADLINE,
+                  BIAS_GRANT, BIAS_FINAL, BIAS_BBPLL, BIAS_BURST, BIAS_LATE };
+static enum bias_fault bias_fault;
+static unsigned ana_writes, ana_commands;
+static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample);
 static u32 bb_write_mask=U32_MAX;
-static u64 now;
+static u64 now, now_us;
+typedef u64 ktime_t;
+static ktime_t ktime_get(void){return now_us;}
+static ktime_t ktime_add_us(ktime_t t,u64 us){return t+us;}
+static int ktime_compare(ktime_t a,ktime_t b){return (a>b)-(a<b);}
 static bool capable(int cap) {return cap==CAP_SYS_RAWIO && privileged;}
 static struct pid *task_tgid(struct pid *task) {return task;}
 static void mutex_lock(int *m){assert(!*m);*m=1;}
@@ -91,15 +114,48 @@ static int copy_to_user(void *d,void *s,unsigned long n){if(!d)return 1;memcpy(d
 static u64 s31_runtime_now_ms(struct s31_prepared_bench *x)
 {assert(x==&p);if(++now_calls==expire_at)now=r.deadline_ms;return now;}
 static int s31_runtime_verify(struct s31_runtime *x)
-{assert(x==&r);return ++checks==bad_check?-EIO:0;}
+{assert(x==&r);return ++checks==bad_check||grant_lost?-EIO:0;}
+static int s31_prepared_session_verify(struct s31_prepared_session *session)
+{assert(session==&r.session);return s31_runtime_verify(&r);}
 static void s31_runtime_latch(struct s31_prepared_bench *x)
 {assert(x==&p);s31_icg_bench_fault=true;}
 static int s31_start_hold_locked(struct s31_prepared_bench *x)
 {assert(x==&p);r.session.lease.phase=S31_CAL_PREPARED;r.session.lease.live.generation=1;r.deadline_ms=1000;return 0;}
 static u32 readl(void *addr)
-{assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
+{if(model_ana) {
+    for(unsigned i=0;i<ARRAY_SIZE(ana);i++)
+        if(addr==ana+i) return ana[i];
+}assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if(model_ana && (addr==ana+S31_ANA_CONF1/4 || addr==ana+1)) {
+        static const u32 sequence[]={0xffbd,0x006a,0x006a,0x016a,0x016a,
+                                     0x2d,0xff7d,0x0866,0x2d};
+        static const bool command[]={false,true,true,true,true,false,false,true,false};
+        assert(ana_writes<ARRAY_SIZE(sequence) && value==sequence[ana_writes]);
+        assert((addr==ana+1)==command[ana_writes]);
+        ++ana_writes;
+        ++writes;
+        if(addr!=ana+1) {
+            ana[S31_ANA_CONF1/4]=value;
+            ana[0x0c/4]=value==0x2d?0x06000000:0x07000000;
+            if(bias_fault==BIAS_FINAL && ana_writes==ARRAY_SIZE(sequence))
+                ana[0x08/4]^=1;
+            return;
+        }
+        assert(!(value&S31_ANA_WR));
+        ++ana_commands;
+        ana[1]=value | (value==0x0866?0x00c10000:value==0x006a?0x005a0000:0x00a50000);
+        if(ana_commands==1 && bias_fault==BIAS_LATE) now_us+=10001;
+        if(ana_commands==1 && bias_fault==BIAS_ECHO) ana[1]^=1;
+        if(ana_commands==1 && bias_fault==BIAS_BUSY) ana[1]|=S31_ANA_BUSY;
+        if(ana_commands==2 && bias_fault==BIAS_REPEAT) ana[1]^=BIT(16);
+        if(ana_commands==1 && bias_fault==BIAS_DEADLINE) now=r.deadline_ms;
+        if(ana_commands==1 && bias_fault==BIAS_GRANT) grant_lost=true;
+        if(ana_commands==1 && bias_fault==BIAS_BURST) ana[0x14/4]|=BIT(1);
+        if(ana_commands==5 && bias_fault==BIAS_BBPLL) ana[1]^=BIT(23);
+        return;
+    }
     assert((addr==fe+0x400/4 && (value==0x187 || value==0x1e7)) || (addr==&bb80 && (value==0 || value==U32_MAX)) || (addr==fe+0x800/4 && (value==0x100 || value==0x104 || value==1 || value==5 || value==7)) || (addr==sys+0x18/4 && value==0) || (addr==lp+0x28/4 && value==39) ||
            (addr==fe+0x890/4 && (value==0x00800050 || value==0x00800850 ||
                                value==0x00800a50 || value==0x00800250)) ||
@@ -107,6 +163,15 @@ static void writel(u32 value,void *addr)
                                value==(BIT(31)|BIT(18)) || value==BIT(31))));
     ++writes;*(u32*)addr=addr==&bb80?value&bb_write_mask:value;
 }
+#define readl_poll_timeout(addr, value, cond, delay, limit) ({ \
+    unsigned probe; \
+    assert((delay)==1 && (limit)==10000); \
+    for(probe=0;probe<(limit);probe++) { \
+        (value)=readl(addr); \
+        if(cond) break; \
+    } \
+    probe==(limit)?-ETIMEDOUT:0; \
+})
 static void udelay(unsigned usec){assert(usec==1 || usec==2);++delay_calls;}
 static int s31_runtime_fe_sample(struct s31_prepared_bench *x,u32 *sample)
 {
@@ -115,16 +180,21 @@ static int s31_runtime_fe_sample(struct s31_prepared_bench *x,u32 *sample)
     if(sample[2]!=readl(fe+0x890/4))return -EIO;
     return s31_runtime_verify(x->runtime);
 }
+#define s31_prepared_ana_sample actual_ana_sample
+""" + ana_sample + ana_reference + r"""
+#undef s31_prepared_ana_sample
 static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample)
-{memcpy(sample,x->held_ana,sizeof(x->held_ana));if(ana_drift)sample[0]^=1;return s31_runtime_verify(x->runtime);}
+{if(model_ana)return actual_ana_sample(x,sample);memcpy(sample,x->held_ana,sizeof(x->held_ana));if(ana_drift)sample[0]^=1;return s31_runtime_verify(x->runtime);}
 static void reset(void)
 {
     memset(&r,0,sizeof(r));memset(&w,0,sizeof(w));
+    p.worker_bias_read=model_ana=grant_lost=false;
+    ana_writes=ana_commands=0;bias_fault=BIAS_OK;
     w.tgid=&tg;current=&tg;privileged=true;s31_icg_bench_fault=false;
     p.worker_write=true;p.worker_bb_checked=false;p.worker_fe_off=true;p.worker_fe_stage=0;p.worker_freq=true;p.worker_freq_stage=0;ana_drift=false;p.worker_xtal=true;p.worker_xtal_checked=false;p.worker_rf=true;p.worker_rf_attempted=false;p.worker_clock=true;p.worker_clock_seen=false;p.worker_fe_clock=true;p.worker_fe_clock_attempted=false;p.worker_clock_pair=true;p.worker_data_attempted=false;p.worker_bb80_attempted=false;bb80=0x1234;bb_write_mask=U32_MAX;fe[0x400/4]=0;pmu[0x1c/4]=0x10000000;pmu[0x208/4]=0x40000000;ana[0x18/4]=0xe408;p.worker_rf_saved=0;fe[0x800/4]=0x100;p.xtal=40;lp[0x28/4]=39;
     p.held_fe[0]=p.held_fe[1]=fe[0x1c/4]=fe[0x28/4]=0;p.held_fe[2]=fe[0x890/4]=0x00800050;
     sys[0x18/4]=0;s31_worker_backend=&p;s31_worker_owner=&w;
-    reads=writes=checks=bad_check=bad_read=now_calls=expire_at=delay_calls=0;now=0;
+    reads=writes=checks=bad_check=bad_read=now_calls=expire_at=delay_calls=0;now=now_us=0;
 }
 static long call(unsigned int cmd,u32 *value);
 """
@@ -409,6 +479,74 @@ int main(void)
         assert(!s31_worker_rf_restore(&p)&&writes==15);
     }
     puts("S31_WORKER_CLOCK_PAIR_MODEL_PASS fixed FE DATA/BB pair; partial expiry, drift, order and grant loss");
+
+    for(unsigned n=0;n<15;n++){
+        static const u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
+                                     0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
+        ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
+        for(unsigned j=0;j<2;j++){
+            assert(!call(S31_PHY_WORKER_READ_FE,&x));x=stages[j];
+            assert(!call(S31_PHY_WORKER_FORCE_FE,&x));
+        }
+        assert(!call(S31_PHY_WORKER_FREQ_RESET,NULL));
+        assert(!call(S31_PHY_WORKER_FREQ_DISABLE,NULL));
+        assert(!call(S31_PHY_WORKER_ANA_IDLE,NULL));
+        assert(!call(S31_PHY_WORKER_READ_XTAL,&x));
+        assert(!call(S31_PHY_WORKER_SET_XTAL,&x));
+        fe[0x800/4]=1;fe[0x400/4]=0x187;sys[0x14/4]=BIT(10);
+        pmu[0x1c/4]=0x5dc00000;ana[0x18/4]=0x2100e408;
+        bb80=0;bb_write_mask=0x3fffffff;
+        assert(!call(S31_PHY_WORKER_READ_RF,&x));x|=4;
+        assert(!call(S31_PHY_WORKER_SET_RF,&x));
+        assert(!call(S31_PHY_WORKER_CLOCK_PREFLIGHT,NULL));
+        assert(!call(S31_PHY_WORKER_FE_CLOCK,NULL));
+        assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-ENOTTY);
+        p.worker_bias_read=true;
+        assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EINVAL && writes==9);
+        assert(!call(S31_PHY_WORKER_CLOCK_PAIR,NULL));
+        model_ana=true;p.runtime_enabled=true;
+        memcpy(p.held_ana,reference,sizeof(reference));
+        ana[0x3c/4]=reference[0];ana[0]=reference[1];ana[1]=reference[2];
+        ana[2]=reference[3];ana[3]=reference[4];ana[0x14/4]=reference[5];
+        ana[0x1c/4]=reference[6];ana[0x20/4]=reference[7];ana[0x2c/4]=reference[8];
+
+        if(n==1){
+            now=r.deadline_ms-60;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-ESTALE && !ana_writes);
+        }else if(n==2){
+            ++w.generation;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-ESTALE && !ana_writes);
+        }else if(n==3){
+            bb80=0;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && !ana_writes);
+        }else if(n>=4 && n<=12){
+            static const unsigned stop[]={2,2,3,2,2,9,8,2,2};
+            bias_fault=(enum bias_fault)(n-3);
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && s31_icg_bench_fault);
+            assert(ana_writes==stop[n-4] && !w.bias_read_seen);
+            assert(!memcmp(p.held_ana,reference,sizeof(reference)));
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && ana_writes==stop[n-4]);
+        }else if(n==13){
+            ana[0x20/4]^=1;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && !ana_writes);
+        }else if(n==14){
+            grant_lost=true;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && !ana_writes);
+        }else{
+            assert(!call(S31_PHY_WORKER_BIAS_READ,NULL) && w.bias_read_seen);
+            assert(ana_writes==9 && ana_commands==5 && writes==20);
+            assert(ana[0x1c/4]==0x2d && p.held_ana[S31_ANA_OBS_CTRL1]==0x00c10866);
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EALREADY && writes==20);
+            now=r.deadline_ms;
+            mutex_lock(&s31_icg_bench_lock);
+            assert(!s31_worker_clock_pair_restore(&p));
+            assert(!s31_worker_fe_clock_restore(&p));
+            assert(!s31_worker_rf_restore(&p));
+            mutex_unlock(&s31_icg_bench_lock);
+        }
+        assert(pmu[0x1c/4]==0x5dc00000);
+    }
+    puts("S31_WORKER_BIAS_MODEL_PASS fixed read order, restoration and quarantine");
 
 }
 """
