@@ -323,6 +323,13 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 _exit(96);
             static const char trial[]="S31_BIAS_TEST_PASS\n";
             (void)write(STDOUT_FILENO,trial,sizeof(trial)-1);
+#ifdef S31_WORKER_BIAS_BIT1
+            if(worker_command(S31_PHY_WORKER_BIAS_BIT1,NULL) ||
+               worker_command(S31_PHY_WORKER_BIAS_BIT1,NULL)!=-EALREADY)
+                _exit(97);
+            static const char bit1[]="S31_BIAS_BIT1_PASS\n";
+            (void)write(STDOUT_FILENO,bit1,sizeof(bit1)-1);
+#endif
 #endif
 #endif
 #endif
