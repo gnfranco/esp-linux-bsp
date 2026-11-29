@@ -18,11 +18,12 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal"): raise ValueError("mode")
+        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal","rf-prefix"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
-        if sys.argv[3] in ("fe-off","freq-reset","xtal"): worker_flags.append("-DS31_WORKER_FE_OFF")
-        if sys.argv[3] in ("freq-reset","xtal"): worker_flags.append("-DS31_WORKER_FREQ")
-        if sys.argv[3]=="xtal": worker_flags.append("-DS31_WORKER_XTAL")
+        if sys.argv[3] in ("fe-off","freq-reset","xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_FE_OFF")
+        if sys.argv[3] in ("freq-reset","xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_FREQ")
+        if sys.argv[3] in ("xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_XTAL")
+        if sys.argv[3]=="rf-prefix": worker_flags.append("-DS31_WORKER_RF_PREFIX")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
@@ -103,6 +104,15 @@ if "-DS31_WORKER_FREQ" in worker_flags:
             raise ValueError("XTAL store guard")
         if not re.search(rf"(?m)^\s*{pc-0x6c+0xf6:x}:\s+800a2783\s+lw",dis):
             raise ValueError("pre-RF guard")
+        if "-DS31_WORKER_RF_PREFIX" in worker_flags:
+            if not re.search(rf"(?m)^\s*{pc-0x6c+0x102:x}:\s+80fa2023\s+sw",dis):
+                raise ValueError("pre-RF store guard")
+            m=re.search(r"(?m)^([0-9a-f]+) [0-9a-f]+ T phy_rf_init$",symbols)
+            if not m: raise ValueError("RF init entry")
+            rd=run("objdump","-d","--disassemble=phy_rf_init",out/"guard-rv32")
+            if not re.search(rf"(?m)^\s*{int(m[1],16)+0xa:x}:\s+[0-9a-f]+\s+jalr\s+.*<phy_open_fe_bb_clk>",rd):
+                raise ValueError("RF init ROM boundary")
+            (out/"rf-init.dis").write_text(rd)
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()

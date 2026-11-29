@@ -68,6 +68,11 @@ extern void phy_get_xtal_freq(void);
 static volatile sig_atomic_t freq_stage;
 #ifdef S31_WORKER_XTAL
 static volatile sig_atomic_t xtal_stage;
+#ifdef S31_WORKER_RF_PREFIX
+extern void phy_rf_init(void);
+static volatile sig_atomic_t rf_stage;
+static volatile uint32_t rf_word;
+#endif
 #endif
 #endif
 #endif
@@ -193,6 +198,9 @@ static void fault(int sig, siginfo_t *si, void *ctx)
      * The kernel performs the restricted physical operation, not ROM code.
      */
     if(armed && fe_stage==2 && delays==2 && sig==SIGILL &&
+#ifdef S31_WORKER_RF_PREFIX
+       freq_stage<3 &&
+#endif
        si->si_code==ILL_ILLOPC && (uintptr_t)si->si_addr==pc) {
         uintptr_t ra=uc->uc_mcontext.__gregs[1];
         uintptr_t entry=(uintptr_t)register_chipv7_phy;
@@ -252,10 +260,42 @@ static void fault(int sig, siginfo_t *si, void *ctx)
        (uintptr_t)si->si_addr==0x20100800 &&
        pc==(uintptr_t)register_chipv7_phy+0xf6 &&
        phy_param[79]==0) {
+#ifdef S31_WORKER_RF_PREFIX
+        uint32_t value;
+        if(rf_stage || worker_command(S31_PHY_WORKER_READ_RF,&value) ||
+           value==UINT32_MAX || (value&4))
+            _exit(90);
+        rf_word=value;rf_stage=1;
+        uc->uc_mcontext.__gregs[15]=value;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+#else
         static const char marker[]="S31_REAL_ENTRY_XTAL_PRE_RF_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
+#endif
     }
+#ifdef S31_WORKER_RF_PREFIX
+    if(armed && rf_stage==1 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==0x20100800 &&
+       pc==(uintptr_t)register_chipv7_phy+0x102) {
+        uint32_t value=(uint32_t)uc->uc_mcontext.__gregs[15],bad=rf_word;
+        if(value!=(rf_word|4u) || worker_command(S31_PHY_WORKER_SET_RF,&bad)!=-EINVAL ||
+           worker_command(S31_PHY_WORKER_SET_RF,&value) ||
+           worker_command(S31_PHY_WORKER_SET_RF,&value)!=-EALREADY)
+            _exit(91);
+        rf_stage=2;
+        uc->uc_mcontext.__gregs[0]=pc+4;
+        return;
+    }
+    if(armed && rf_stage==2 && sig==SIGILL && si->si_code==ILL_ILLOPC &&
+       (uintptr_t)si->si_addr==0x2f80131c && pc==0x2f80131c &&
+       (uintptr_t)uc->uc_mcontext.__gregs[1]==(uintptr_t)phy_rf_init+0xe) {
+        static const char marker[]="S31_REAL_ENTRY_RF_PREFIX_PASS\n";
+        (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+        _exit(77);
+    }
+#endif
 #endif
 #endif
 #else
