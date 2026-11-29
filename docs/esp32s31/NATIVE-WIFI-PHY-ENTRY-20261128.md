@@ -71,3 +71,58 @@ access and ROM function table initialization, shutdown completion,
 calibration memory and MAC policy before any vendor invocation.
 Current physical evidence is the earlier fixed BBPLL status read,
 not RF calibration. No hardware changes in this increment.
+
+## Linux PHY service prototype, 2026-11-29
+
+The standalone adapter and tests live in
+`experiments/s31-native-radio/resources/radio-phy-service.{c,h}` and
+`test-radio-phy-service.c`. All calls require ordinary process thread
+context with cancellation disabled. The prototype has no vendor entry
+point, hardware access, or production clock observation provider.
+
+* **Logging.** The pinned `esp_phy/src/lib_printf.c` confirms the variadic
+  signature and integer length result. This adapter passes the original
+  format and arguments to `vfprintf` under the stderr stream lock, flushes
+  under that lock, then returns the byte count. Formatting or output failure
+  returns the negative libc result. A flush failure after a successful write
+  returns -1. A null format returns -1 with EINVAL. A failed call can have
+  emitted a prefix. Serialization covers one call among stdio users of the
+  same stream. The older standalone `wifi-userspace-log.c` link proof has
+  its own `phy_printf` definition and belongs to a separate build.
+* **Clock.** Supply an independently qualified board crystal observation in
+  Hz to `radio_phy_clock_init`. Only 40000000 is accepted. One caller can
+  publish it per process. Failed initialization returns false and leaves the
+  stored value intact. Before publication the getter aborts because its ABI
+  has no documented error value. Afterwards it returns 40 MHz. The S31
+  `rtc.h` and `rtc_clk.c` declare an enum return. The pinned
+  `soc/clk_tree_defs.h` defines its value as 40, and `clk_tree_ll.h` reads
+  the MHz field in LP_CLKRST. The test compiles a compatible redeclaration
+  and checks the enum value and width against the actual RV32 compiler.
+  The initializer trusts its caller to identify the clock and qualify the
+  observation. A 40 MHz device-tree property alone is configuration, not
+  physical proof. Host tests inject a synthetic rate.
+* **Critical sections.** The SDK defines `uint32_t phy_enter_critical(void)`
+  and `void phy_exit_critical(uint32_t level)` in `phy_init.c`. Entry
+  selects an ISR or task primitive and returns zero. Exit ignores the level.
+  The separate weak `phy_i2c_*` hooks in the entry audit lack a verified C
+  prototype or nesting contract. The internal `radio_phy_critical_enter`
+  and `radio_phy_critical_exit` therefore model one exclusive acquisition
+  at a time per owner. Other threads wait. A process-private robust
+  error-checking mutex lives for the process lifetime. Recursive entry,
+  unmatched or foreign exit, and detection of an abandoned lock abort the
+  process. Callers must exit before thread termination. This models Linux
+  thread ownership only. ISR exclusion, coordination with kernel drivers,
+  physical MMIO ownership and vendor execution remain unqualified.
+
+From the repository root, use the local ESP-IDF source cache at the revision
+above and a fresh output directory. The script verifies Git blob IDs before
+using SDK evidence. It runs native tests normally and with ASan/UBSan
+(leak detection disabled), then statically links the RV32 test and checks its
+ELF class, machine and single-float ABI. Only host binaries execute.
+
+```sh
+experiments/s31-native-radio/resources/build-radio-phy-service.sh \
+  "$HOME/deps/s31-research/wifi-first-20261127" \
+  "$HOME/toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-" \
+  output-phy-service-test
+```
