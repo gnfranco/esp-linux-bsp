@@ -90,3 +90,34 @@ handoff, independent grant, checked release and zero calls. Require
 same boot ID, both harts, verified restoration of all changed spans.
 Separate follow-on: actual pinned regulatory init data and factory MAC,
 critical callback ABI, shutdown completion, then calibration entry.
+
+## Runtime orchestration implementation
+
+Linux experiment/s31-native-wifi-irq-broker
+8857195de0167e3f85f6903e6e197e3902599905.
+Codex workspace-write scoped implementation timeout300 exit0, 222.49s.
+New drivers/soc/esp32s31-wifi-runtime.h, selftest runtime.c and Makefile.
+Uses the actual existing prepared journal and lease, with independent
+owner lifetime, external grant check exactly 1, bracketing each resource
+take/drop, separate full/quiet/final-IDLE callbacks, generation and
+owner-owned timer scheduling. No renewal of a live generation; model
+allows a new session after verified release. Caller serializes and drains
+queued work, must implement per-write grant checks. No actual driver
+attachment, physical grant, delayed-work instance, or new sysfs API yet.
+Supervisor added backwards-clock fault and loss during timer arm tests.
+Success trace 18 forward writes, 17 reverse writes, one reset pulse,
+zero vendor calls; 1000ms target and late service at 1075ms modeled.
+28 pre/post resource grant boundaries, 70 injected journal failures/drift,
+plus admission refusal, partial rollback, quiet failure, expiry/owner
+loss, stale generation, final baseline mismatch, clock regression and
+timer arm faults. Normal and ASan/UBSan all four lease tests PASS
+independently outside Codex sandbox. Codex sandbox needed detect_leaks=0;
+independent sanitizer run did not disable leak checks. Checkpatch strict
+per-file 0/0/0; staged patch only generic FILE_PATH_CHANGES reminder
+(MAINTAINERS reviewed: experimental driver not assigned; no upstream
+maintainer change), ignored only that message for 0/0/0.
+Private runtime-batch-01/codex-runtime-impl.log and final-selftests.log.
+Both experimental branches published. No new flash or RF operation.
+Next grouped candidate must integrate fail-closed admission and test
+the final CPU-only ABI binary on restricted F-only kernel, then actual
+positive runtime hold only after external grant and release proof.
