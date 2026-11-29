@@ -38,3 +38,34 @@ ownership, extend the owner harness for both-hart BIAS markers
 and actual register/latch observations and the independent
 expiry/rollback checks. Do not mark BIAS or RF calibration
 physically qualified until the complete bench passes.
+
+## Physical qualification (Orion)
+
+Candidate f2d3c378d271 / ca0b4f2. Verified baseline five
+slots and two exact rollback spans, all candidate hashes,
+then booted the candidate with both RV32 harts online.
+Both hart-pinned worker sessions passed the fixed read
+sequence (two reads of each BIAS register per session).
+Measured BIAS slave 0x6a reg0=0x77 and reg1=0x77 in both
+generations. Final BBPLL latch 0x00c10866 in both. The
+worker validated repeated values, command echoes and
+selector restoration. Third hold also expired normally.
+Dwell 1101/1108/1038 ms; cumulative SAR 3113/6159/6500.
+All prior FE/BB/BBPLL, handoff, PM veto, clean detach,
+and rebind refusal checks passed. Candidate rc=0;
+RF_EXECUTION_ALLOWED=false. No writes to BIAS slave,
+no reserved PMU write, no calibration or scan.
+
+Rollback: exact two spans and five slots verified,
+restored runtime PASS (both harts, eth0 present), kernel
+log screen no matches, UART free, FINAL_STATUS=0.
+Evidence archive SHA256 176681a5f8a8312a849c86b0289b1387c63a099df053a07718af008a04746f85.
+Preserved and checksum-verified on Orion and linvora-dev
+under the existing private experiment directories.
+
+Next gate: independently characterize the two bias
+registers and a safe reversible write contract before
+admitting vendor values 0xaf and 0x7f. Stable readback
+alone is not evidence that these bytes are ordinarily
+writable or that all analog side effects are reversible.
+Do not treat the PMU reserved-bit issue as resolved.
