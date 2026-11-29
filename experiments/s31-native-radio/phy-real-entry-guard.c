@@ -66,6 +66,9 @@ static volatile sig_atomic_t fe_stage, delays;
 #ifdef S31_WORKER_FREQ
 extern void phy_get_xtal_freq(void);
 static volatile sig_atomic_t freq_stage;
+#ifdef S31_WORKER_XTAL
+static volatile sig_atomic_t xtal_stage;
+#endif
 #endif
 #endif
 #endif
@@ -218,10 +221,42 @@ static void fault(int sig, siginfo_t *si, void *ctx)
             if(phy_param[80+i]!=data[2+i]) _exit(87);
         for(unsigned i=0;i<16;i++)
             if(cal.before[i]!=0x5a || cal.after[i]!=0xa5) _exit(87);
+#ifdef S31_WORKER_XTAL
+        uint32_t value;
+        if(xtal_stage || worker_command(S31_PHY_WORKER_READ_XTAL,&value) || value!=39)
+            _exit(88);
+        xtal_stage=1;
+        uc->uc_mcontext.__gregs[15]=value;
+        uc->uc_mcontext.__gregs[0]=pc+2;
+        return;
+#else
         static const char marker[]="S31_REAL_ENTRY_FREQ_ANA_IDLE_INIT_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
+#endif
     }
+#ifdef S31_WORKER_XTAL
+    if(armed && xtal_stage==1 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==0x2010f028 &&
+       pc==(uintptr_t)phy_get_xtal_freq+0x3a) {
+        uint32_t value=(uint32_t)uc->uc_mcontext.__gregs[10],bad=38;
+        if(value!=39 || worker_command(S31_PHY_WORKER_SET_XTAL,&bad)!=-EINVAL ||
+           worker_command(S31_PHY_WORKER_SET_XTAL,&value) ||
+           worker_command(S31_PHY_WORKER_SET_XTAL,&value)!=-EALREADY)
+            _exit(89);
+        xtal_stage=2;
+        uc->uc_mcontext.__gregs[0]=pc+2;
+        return;
+    }
+    if(armed && xtal_stage==2 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       (uintptr_t)si->si_addr==0x20100800 &&
+       pc==(uintptr_t)register_chipv7_phy+0xf6 &&
+       phy_param[79]==0) {
+        static const char marker[]="S31_REAL_ENTRY_XTAL_PRE_RF_PASS\n";
+        (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
+        _exit(77);
+    }
+#endif
 #endif
 #else
     if(armed && fe_loaded && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&

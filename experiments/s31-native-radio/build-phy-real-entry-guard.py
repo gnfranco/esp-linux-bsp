@@ -18,10 +18,11 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset"): raise ValueError("mode")
+        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
-        if sys.argv[3] in ("fe-off","freq-reset"): worker_flags.append("-DS31_WORKER_FE_OFF")
-        if sys.argv[3]=="freq-reset": worker_flags.append("-DS31_WORKER_FREQ")
+        if sys.argv[3] in ("fe-off","freq-reset","xtal"): worker_flags.append("-DS31_WORKER_FE_OFF")
+        if sys.argv[3] in ("freq-reset","xtal"): worker_flags.append("-DS31_WORKER_FREQ")
+        if sys.argv[3]=="xtal": worker_flags.append("-DS31_WORKER_XTAL")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")
@@ -97,6 +98,11 @@ if "-DS31_WORKER_FREQ" in worker_flags:
     if not re.search(rf"(?m)^\s*{int(m[1],16)+0x2a:x}:\s+571c\s+lw",xd):
         raise ValueError("XTAL guard")
     (out/"xtal-entry.dis").write_text(xd)
+    if "-DS31_WORKER_XTAL" in worker_flags:
+        if not re.search(rf"(?m)^\s*{int(m[1],16)+0x3a:x}:\s+d708\s+sw",xd):
+            raise ValueError("XTAL store guard")
+        if not re.search(rf"(?m)^\s*{pc-0x6c+0xf6:x}:\s+800a2783\s+lw",dis):
+            raise ValueError("pre-RF guard")
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()
