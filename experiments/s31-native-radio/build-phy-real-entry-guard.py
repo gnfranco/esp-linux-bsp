@@ -18,12 +18,13 @@ if len(sys.argv) in (3,4):
     (out/"worker-uapi.h").write_bytes(uapi.read_bytes())
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
-        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal","rf-prefix"): raise ValueError("mode")
+        if sys.argv[3] not in ("bb-clear","fe-off","freq-reset","xtal","rf-prefix","clock-audit"): raise ValueError("mode")
         worker_flags.append("-DS31_WORKER_WRITE")
-        if sys.argv[3] in ("fe-off","freq-reset","xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_FE_OFF")
-        if sys.argv[3] in ("freq-reset","xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_FREQ")
-        if sys.argv[3] in ("xtal","rf-prefix"): worker_flags.append("-DS31_WORKER_XTAL")
-        if sys.argv[3]=="rf-prefix": worker_flags.append("-DS31_WORKER_RF_PREFIX")
+        if sys.argv[3] in ("fe-off","freq-reset","xtal","rf-prefix","clock-audit"): worker_flags.append("-DS31_WORKER_FE_OFF")
+        if sys.argv[3] in ("freq-reset","xtal","rf-prefix","clock-audit"): worker_flags.append("-DS31_WORKER_FREQ")
+        if sys.argv[3] in ("xtal","rf-prefix","clock-audit"): worker_flags.append("-DS31_WORKER_XTAL")
+        if sys.argv[3] in ("rf-prefix","clock-audit"): worker_flags.append("-DS31_WORKER_RF_PREFIX")
+        if sys.argv[3]=="clock-audit": worker_flags.append("-DS31_WORKER_CLOCK_AUDIT")
 elif len(sys.argv)!=2:
     raise ValueError("usage: OUTPUT [KERNEL_TREE]")
 prefix=str(home/"toolchains/s31-linux-kernel-gcc-14.1.1/bin/riscv64-esp-linux-musl-")

@@ -291,6 +291,11 @@ static void fault(int sig, siginfo_t *si, void *ctx)
     if(armed && rf_stage==2 && sig==SIGILL && si->si_code==ILL_ILLOPC &&
        (uintptr_t)si->si_addr==0x2f80131c && pc==0x2f80131c &&
        (uintptr_t)uc->uc_mcontext.__gregs[1]==(uintptr_t)phy_rf_init+0xe) {
+#ifdef S31_WORKER_CLOCK_AUDIT
+        if(worker_command(S31_PHY_WORKER_CLOCK_PREFLIGHT,NULL) ||
+           worker_command(S31_PHY_WORKER_CLOCK_PREFLIGHT,NULL)!=-EALREADY)
+            _exit(92);
+#endif
         static const char marker[]="S31_REAL_ENTRY_RF_PREFIX_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
