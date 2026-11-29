@@ -33,3 +33,29 @@ Private artifact directory linvora-dev runtime-worker-bias-trial-01.
 Physical trial NOT performed. Orion prior image stable and UART free.
 Next: qualify both-hart command/echo/readback, expiry and full rollback.
 Even unchanged readback alone cannot prove a slave applied the write.
+
+## Physical qualification (Orion)
+
+Linux ae5b3e0dd956 / BSP 2bc8cef. Candidate hashes
+and baseline five slots and exact rollback spans verified.
+Both hart-pinned sessions passed prior read-only BIAS and
+new fixed write trial: 0x77 to each of regs0/1 of slave 0x6a,
+with exact command echo and independent double readback of
+both bytes before and after each store. Four store commands
+and all subsequent verifications passed; both generations
+ended with reg0=77 reg1=77 ctrl1=00c10866. This qualifies
+idempotent command path only; unchanged readback cannot
+prove that the slave applied a write or changed analog state.
+Dwell 1111/1112/1010 ms; cumulative SAR 3733/7399/7740.
+Prior FE/BB/BBPLL, handoff, PM veto, clean detach and expiry
+checks passed; candidate rc=0, RF_EXECUTION_ALLOWED=false.
+No vendor bias values, PMU reserved write or RF calibration.
+Rollback exact two spans and five slots verified, restored
+Linux RV32 SMP and eth0 present, log screen no matches,
+UART free and FINAL_STATUS=0.
+Evidence archive SHA256 d6be88b27452e4c9e46421c670d1a88b6150c2d935f02726ab62c1576bb6d127.
+Private copies checksum-verified on Orion and linvora-dev.
+Next gate: review documented or vendor-supported semantics
+and reset/reversal contract for reg1 bit3 (0x77->0x7f),
+then an isolated bounded reversible transition if justified.
+Reg0 vendor value and PMU reserved bits remain unqualified.
