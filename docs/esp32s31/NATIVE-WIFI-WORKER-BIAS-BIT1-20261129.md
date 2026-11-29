@@ -35,3 +35,27 @@ Guard gzip SHA256
 Private artifact directory linvora-dev runtime-worker-bias-bit-01.
 Physical trial pending; only a verified observed transition and
 inverse on the actual device can qualify digital readback.
+
+## First physical attempt: failed; recovery successful
+
+Linux 3277b02dc8b3 / BSP d1d2543. Candidate and rollback
+hashes verified. First hart reached BIAS_READ and BIAS_TEST
+success: both 0x77, latch 0x00c10866. The new operation
+then reached attempted-change state but failed before the
+complete digital transition/inverse verification. At uptime
+52.749813 kernel logged `bias-bit1 change attempted;
+restoration unverified`, then owner pinned/quarantined.
+No explicit command echo or data mismatch was logged; exact
+failure phase and actual reg1 value at failure are unknown.
+Do not infer that 0x7f latched or that 0x77 was restored.
+The second hart was not tested. No PMU write or RF permission.
+Candidate rc=1; automatic rollback exact two spans and five
+slots PASS; stable RV32 SMP runtime with eth0 present, UART
+free, FINAL_STATUS=1 (candidate failure, not rollback failure).
+Evidence archive SHA256 ec5d9d9c68c70a10366295fad4c23657847ffb2fe367c649afdd2ddfd46aab0b.
+Private copies checksum-verified on Orion and linvora-dev.
+Do not repeat changed-value write until cause is established.
+A separate previously qualified BIAS read-only run is used
+to check post-reset digital baseline; this is not electrical
+proof. Add failure-only stage diagnostics before any further
+changed-value attempt; preserve full grant checks and quarantine.
