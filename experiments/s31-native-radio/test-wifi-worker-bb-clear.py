@@ -68,7 +68,7 @@ struct work_struct {int unused;};
 struct s31_prepared_bench {
     struct s31_runtime *runtime;
     struct s31_prepared_session session;
-    bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1;
+    bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_bit1_attempted;
     void *sys,*lp;
     u32 xtal;
@@ -107,7 +107,7 @@ enum bias_fault { BIAS_OK, BIAS_ECHO, BIAS_BUSY, BIAS_REPEAT, BIAS_DEADLINE,
                   BIAS_GRANT, BIAS_FINAL, BIAS_BBPLL, BIAS_BURST, BIAS_LATE, BIAS_MARGIN, BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE };
 static enum bias_fault bias_fault;
 static unsigned ana_writes, ana_commands, slave_writes;
-static bool model_trial, model_bit1;
+static bool model_trial, model_bit1, model_control;
 static unsigned trial_fault_at;
 static u32 slave[2];
 static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample);
@@ -153,11 +153,11 @@ static void writel(u32 value,void *addr)
         unsigned count=model_trial?ARRAY_SIZE(trial_sequence):ARRAY_SIZE(read_sequence);
         assert(ana_writes<count);
         u32 expected=sequence[ana_writes];
-        if(model_bit1 && ana_writes==5) expected=0x017f016a;
+        if(model_bit1 && ana_writes==5) expected=model_control?0x0177016a:0x017f016a;
         assert(value==expected);
         if(model_bit1 && (value&S31_ANA_WR))
             assert(p.worker_bias_bit1_attempted && slave[0]==0x77 &&
-                   slave[1]==(slave_writes?0x7f:0x77));
+                   slave[1]==(slave_writes && !model_control?0x7f:0x77));
         assert((addr==ana+1)==(value!=0xffbd && value!=0x2d && value!=0xff7d));
         ++ana_writes;
         ++writes;
@@ -247,8 +247,8 @@ static void s31_runtime_fe_log(struct s31_prepared_bench *bench,const char *tag,
 static void reset(void)
 {
     memset(&r,0,sizeof(r));memset(&w,0,sizeof(w));
-    p.worker_bias_read=p.worker_bias_test=p.worker_bias_bit1=p.worker_bias_bit1_attempted=false;
-    model_ana=model_trial=model_bit1=grant_lost=false;
+    p.worker_bias_read=p.worker_bias_test=p.worker_bias_bit1=p.worker_bias_ctrl=p.worker_bias_bit1_attempted=false;
+    model_ana=model_trial=model_bit1=model_control=grant_lost=false;
     ana_writes=ana_commands=slave_writes=trial_fault_at=0;bias_fault=BIAS_OK;
     slave[0]=slave[1]=0x77;
     w.tgid=&tg;current=&tg;privileged=true;s31_icg_bench_fault=false;
@@ -545,7 +545,9 @@ int main(void)
         BIAS_ECHO, BIAS_BUSY, BIAS_LATE, BIAS_DEADLINE, BIAS_GRANT,
         BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_MARGIN,
     };
+    for(unsigned control=0;control<2;control++)
     for(unsigned n=0;n<37+10*ARRAY_SIZE(bit1_faults);n++){
+        unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         static const u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
         ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
@@ -578,15 +580,16 @@ int main(void)
         assert(call(S31_PHY_WORKER_BIAS_TEST,NULL)==-ENOTTY && !ana_writes);
         if(n>=15){
             p.worker_bias_test=true;
-            assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ENOTTY && !ana_writes);
+            assert(call(next,NULL)==-ENOTTY && !ana_writes);
             if(n>=34) {
-                p.worker_bias_bit1=true;
-                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EINVAL && !ana_writes);
+                p.worker_bias_bit1=!control;p.worker_bias_ctrl=control;
+                assert(call(control?S31_PHY_WORKER_BIAS_BIT1:S31_PHY_WORKER_BIAS_CTRL,NULL)==-ENOTTY && !ana_writes);
+                assert(call(next,NULL)==-EINVAL && !ana_writes);
                 current=&foreign;
-                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EPERM && !ana_writes);
+                assert(call(next,NULL)==-EPERM && !ana_writes);
                 current=&tg;
                 s31_worker_owner=NULL;
-                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ENODEV && !ana_writes);
+                assert(call(next,NULL)==-ENODEV && !ana_writes);
                 s31_worker_owner=&w;
             }
             assert(call(S31_PHY_WORKER_BIAS_TEST,NULL)==-EINVAL && !ana_writes);
@@ -683,14 +686,14 @@ int main(void)
                 assert(!memcmp(final,p.held_ana,sizeof(final)));
                 assert(call(S31_PHY_WORKER_BIAS_TEST,NULL)==-EALREADY && ana_writes==19);
                 if(n>=34){
-                    model_bit1=true;
+                    model_bit1=true;model_control=control;
                     ana_writes=ana_commands=slave_writes=0;
                     if(n==35){
                         now=r.deadline_ms;
-                        assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ESTALE && !ana_writes);
+                        assert(call(next,NULL)==-ESTALE && !ana_writes);
                     }else if(n==36){
                         now=r.deadline_ms-160;
-                        assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ESTALE && !ana_writes);
+                        assert(call(next,NULL)==-ESTALE && !ana_writes);
                     }else if(n>=37){
                         if(n==37)
                             bias_fault=BIAS_FINAL;
@@ -698,27 +701,27 @@ int main(void)
                             trial_fault_at=5+(n-38)/ARRAY_SIZE(bit1_faults);
                             bias_fault=bit1_faults[(n-38)%ARRAY_SIZE(bit1_faults)];
                         }
-                        assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EIO);
+                        assert(call(next,NULL)==-EIO);
                         assert(s31_icg_bench_fault && p.worker_bias_bit1_attempted && !w.bias_bit1_seen);
                         assert(ana_commands==(trial_fault_at?trial_fault_at:15));
                         assert(ana_writes==(trial_fault_at?trial_fault_at+1+2*(trial_fault_at==15):19));
                         assert(slave_writes==(trial_fault_at && trial_fault_at<10?1:2));
                         assert(slave[0]==0x77 && p.held_ana[S31_ANA_OBS_CTRL1]==0x00c10866);
                         unsigned stopped=writes;
-                        assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EIO && writes==stopped);
+                        assert(call(next,NULL)==-EIO && writes==stopped);
                         now=r.deadline_ms;
                         s31_runtime_expiry_work(&p.expiry);
                         assert(writes==stopped && p.worker_bias_bit1_attempted);
                         continue;
                     }else{
-                        assert(!call(S31_PHY_WORKER_BIAS_BIT1,NULL) && w.bias_bit1_seen);
+                        assert(!call(next,NULL) && w.bias_bit1_seen);
                         assert(ana_commands==15 && ana_writes==19 && slave_writes==2);
                         assert(slave[0]==0x77 && slave[1]==0x77 && !p.worker_bias_bit1_attempted);
                         mutex_lock(&s31_icg_bench_lock);
                         assert(!s31_prepared_ana_sample(&p,final));
                         mutex_unlock(&s31_icg_bench_lock);
                         assert(!memcmp(final,p.held_ana,sizeof(final)));
-                        assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EALREADY && ana_writes==19);
+                        assert(call(next,NULL)==-EALREADY && ana_writes==19);
                     }
                 }
             }
@@ -734,6 +737,7 @@ int main(void)
     puts("S31_WORKER_BIAS_MODEL_PASS fixed read order, restoration and quarantine");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
+    puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 
 }
 """

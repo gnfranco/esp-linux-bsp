@@ -323,6 +323,14 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 _exit(96);
             static const char trial[]="S31_BIAS_TEST_PASS\n";
             (void)write(STDOUT_FILENO,trial,sizeof(trial)-1);
+#ifdef S31_WORKER_BIAS_CTRL
+            if(worker_command(S31_PHY_WORKER_BIAS_BIT1,NULL)!=-ENOTTY ||
+               worker_command(S31_PHY_WORKER_BIAS_CTRL,NULL) ||
+               worker_command(S31_PHY_WORKER_BIAS_CTRL,NULL)!=-EALREADY)
+                _exit(98);
+            static const char control[]="S31_BIAS_CONTROL_PASS\n";
+            (void)write(STDOUT_FILENO,control,sizeof(control)-1);
+#endif
 #ifdef S31_WORKER_BIAS_BIT1
             if(worker_command(S31_PHY_WORKER_BIAS_BIT1,NULL) ||
                worker_command(S31_PHY_WORKER_BIAS_BIT1,NULL)!=-EALREADY)

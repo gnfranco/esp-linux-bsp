@@ -19,6 +19,9 @@ if len(sys.argv) in (3,4):
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
         mode=sys.argv[3]
+        if mode=="bias-control":
+            worker_flags.append("-DS31_WORKER_BIAS_CTRL")
+            mode="bias-test"
         if mode=="bias-bit1":
             worker_flags.append("-DS31_WORKER_BIAS_BIT1")
             mode="bias-test"
