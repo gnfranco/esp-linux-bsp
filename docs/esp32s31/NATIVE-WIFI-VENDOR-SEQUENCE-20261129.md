@@ -761,3 +761,33 @@ restored 9dbde4f88634b60d4cab0c02a6025da4145454c398f899d18fc2e2c34f625232.
 Next: Linux controlled RF_PWC baseline, SDM read/poll with exact
 selector and restoration, then qualified power transition. No blind
 WT replay. No production calibration or RF operation in Linux yet.
+
+## Linux RF power and SDM qualification candidate
+
+Linux 790d468450d41afd62ea1b80c5999450718edabb.
+Separate default-off esp,phy-rf-pwr profile reuses BIAS_VENDOR
+after BIAS_READ. With AF/7F independently verified, require RF_PWC
+zero, BB_I2C power state bit28 already set, stable four clock-state
+words and exact Linux HP/peripheral power. Wait 100us minimum;
+write RF_PWC ffff0000, read SDM reg0 twice via master1 selector ffed,
+require exact independent agreement and 005b0063 for ready. Restore
+RF_PWC zero, selector and BIAS latch, inverse BIAS stores and final
+BBPLL. No WT/peripheral PMU writes or raw vendor routing; no MAC/scan.
+Stable wrong SDM value restores and returns ENODATA; uncertain
+completion pins owner and requires reset. 100ms software verification
+window and corresponding lease margin selected because prior Linux
+full checks take milliseconds; not a hard hardware cutoff or vendor
+timing reproduction. Codex timeout 240s, LSan under ptrace failed
+in its sandbox; independent normal and ASan/UBSan tests PASS,
+17 RF power scenarios, legacy regressions, BBPLL models PASS.
+Checkpatch 0/0/0. Kernel 4269772 bytes SHA256
+fa4ca930b489f9d8b1775b04d2811e322efb9025145700ff89387a983ad3da51.
+DTB 12269 bytes SHA256
+49ceb87359bf08558d6813399d511b1c8f0cedc32e2036c6a4cc98cc77914950.
+Guard gzip SHA256
+0f2021d3f0a65e655914eddd3a759d156ec03ab975c100132eb9836ac6a9ef5e.
+Stripped guard SHA256
+2c159e4a524aa711d5827bece64bc97d845bc6e536ba7cd5091c867af571284a.
+122 ROM assignments, raw vendor PMU routine guarded; RF_EXECUTION_ALLOWED=false
+refers to unmediated vendor execution, not absence of physical RF power.
+Active Kbuild reused, 3.3 GiB free. Physical trial pending.

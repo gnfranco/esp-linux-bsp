@@ -34,6 +34,7 @@ typedef uint64_t u64;
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define BIT(n) (1u<<(n))
 #define S31_LP_XTAL_MHZ 127u
+#define S31_PMU_CLK_STATE0 0x1c8
 #define GENMASK(h,l) ((UINT32_MAX << (l)) & (UINT32_MAX >> (31-(h))))
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
@@ -74,6 +75,7 @@ struct s31_prepared_bench {
     struct s31_prepared_session session;
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_vendor,worker_bias_bit1_attempted, runtime_bbpll_m0;
+    bool worker_rf_pwr;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
@@ -116,6 +118,16 @@ static enum bias_fault bias_fault;
 static unsigned ana_writes, ana_commands, slave_writes;
 static bool model_trial, model_bit1, model_control, model_vendor;
 static unsigned trial_fault_at, master0_pre_store_at;
+enum rf_fault {
+    RF_OK, RF_BASELINE, RF_NO_BB_I2C, RF_BAD_SDM, RF_UNSTABLE_SDM,
+    RF_GRANT, RF_EXPIRED, RF_BUSY, RF_CLOCK, RF_POWER_ON, RF_POWER_OFF,
+    RF_BIAS_LATCH, RF_INVERSE, RF_TIMING, RF_HP_POWER, RF_PERI, RF_PAUSE_DRIFT,
+    RF_FAULT_COUNT
+};
+static enum rf_fault rf_fault;
+static unsigned rf_stores, rf_reads;
+static bool rf_dwelled, rf_selector_restored;
+
 static u32 slave[2];
 static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample);
 static u32 bb_write_mask=U32_MAX;
@@ -144,9 +156,57 @@ static u32 readl(void *addr)
 {if(model_ana) {
     for(unsigned i=0;i<ARRAY_SIZE(ana);i++)
         if(addr==ana+i) return ana[i];
-}assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
+}
+if(p.worker_rf_pwr &&
+   (addr==pmu+0x184/4 || addr==pmu+0x1c8/4 || addr==pmu+0x1cc/4 ||
+    addr==pmu+0x1d0/4 || addr==pmu+0x1d4/4))
+    return *(u32 *)addr;
+assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (p.worker_rf_pwr && addr==pmu+0x184/4) {
+        assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
+        assert(rf_dwelled && ana_commands==14 && slave[0]==0xaf && slave[1]==0x7f);
+        assert(++rf_stores<=2);
+        assert(value==(rf_stores==1 ? 0xffff0000 : 0));
+        assert(rf_stores==1 || (rf_reads==2 && ana[S31_ANA_CONF1/4]==0xffed));
+        if (!(rf_stores==1 ? rf_fault==RF_POWER_ON : rf_fault==RF_POWER_OFF))
+            pmu[0x184/4]=value;
+        if (rf_stores==1 && rf_fault==RF_CLOCK)
+            pmu[0x1cc/4]^=1;
+        ++writes;
+        return;
+    }
+    if (p.worker_rf_pwr && model_vendor && ana_commands==14) {
+        if (addr==ana+S31_ANA_CONF1/4 && (value==0xffed || value==0xffbd)) {
+            assert(rf_stores==(value==0xffed ? 1 : 2));
+            ana[S31_ANA_CONF1/4]=value;
+            if (value==0xffed && rf_fault==RF_TIMING)
+                ana[0x0c/4]^=BIT(24);
+            rf_selector_restored=value==0xffbd;
+            ++writes;
+            return;
+        }
+        if (addr==ana+1 && value==0x0063) {
+            assert(rf_stores==1 && ana[S31_ANA_CONF1/4]==0xffed && ++rf_reads<=2);
+            ana[1]=(rf_fault==RF_BAD_SDM || (rf_fault==RF_UNSTABLE_SDM && rf_reads==2))
+                   ? 0x005a0063 : 0x005b0063;
+            if (rf_fault==RF_GRANT)
+                grant_lost=true;
+            if (rf_fault==RF_EXPIRED)
+                now=r.deadline_ms;
+            if (rf_fault==RF_BUSY)
+                ana[1]|=S31_ANA_BUSY;
+            ++writes;
+            return;
+        }
+        if (addr==ana+1 && value==0x016a) {
+            assert(rf_selector_restored && rf_reads==2 && !pmu[0x184/4]);
+            ana[1]=rf_fault==RF_BIAS_LATCH ? 0x0077016a : 0x007f016a;
+            ++writes;
+            return;
+        }
+    }
     if(model_ana && (addr==ana+S31_ANA_CONF1/4 || addr==ana+1)) {
         static const u32 read_sequence[]={0xffbd,0x006a,0x006a,0x016a,0x016a,
                                           0x2d,0xff7d,0x0866,0x2d};
@@ -252,7 +312,15 @@ static void writel(u32 value,void *addr)
     } \
     probe==(limit)?-ETIMEDOUT:0; \
 })
-static void udelay(unsigned usec){assert(usec==1 || usec==2);++delay_calls;}
+static void udelay(unsigned usec){assert(usec==1 || usec==2);++delay_calls;now_us+=usec;}
+static void usleep_range(unsigned min,unsigned max)
+{
+    assert(p.worker_rf_pwr && min==100 && max==150 && !pmu[0x184/4]);
+    rf_dwelled=true;
+    now_us+=min;
+    if (rf_fault==RF_PAUSE_DRIFT)
+        pmu[0x1d4/4]^=1;
+}
 static int s31_runtime_fe_sample(struct s31_prepared_bench *x,u32 *sample)
 {
     if(s31_runtime_verify(x->runtime))return -EIO;
@@ -277,7 +345,13 @@ static void reset(void)
     p.worker_bias_read=p.worker_bias_test=p.worker_bias_bit1=p.worker_bias_ctrl=p.worker_bias_bit1_attempted=false;
     model_ana=model_trial=model_bit1=model_control=grant_lost=false;
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
-    model_vendor=false;
+    model_vendor=p.worker_rf_pwr=rf_dwelled=rf_selector_restored=false;
+    rf_fault=RF_OK;
+    rf_stores=rf_reads=0;
+    pmu[0x184/4]=0;
+    pmu[0x1c8/4]=0x91580002;
+    pmu[0x1cc/4]=pmu[0x1d0/4]=U32_MAX;
+    pmu[0x1d4/4]=0x33330000;
     p.runtime_bbpll_m0=false;p.bbpll_compare_latch[0]=p.bbpll_compare_latch[1]=0;
     ana_writes=ana_commands=slave_writes=trial_fault_at=master0_pre_store_at=0;bias_fault=BIAS_OK;
     slave[0]=slave[1]=0x77;
@@ -332,6 +406,7 @@ static void test_bias_profiles(void)
         S31_RUNTIME_BIAS_M0_DT, S31_RUNTIME_BBPLL_M0_DT, S31_RUNTIME_BIAS_READ_DT,
         S31_RUNTIME_BIAS_REL_DT, S31_RUNTIME_BIAS_TEST_DT, S31_RUNTIME_BIAS_BIT1_DT,
         S31_RUNTIME_BIAS_CTRL_DT, S31_RUNTIME_BIAS_M0_BIT_DT,
+        S31_RUNTIME_BIAS_VENDOR_DT,
     };
     system_state=SYSTEM_SCHEDULING;
     assert(!s31_check_profile(&dev,&claims));
@@ -367,6 +442,15 @@ static void test_bias_profiles(void)
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_bias_vendor && p.worker_bias_read && !p.worker_bias_test &&
            !p.worker_bias_bit1 && !p.worker_bias_ctrl && !p.worker_bias_m0_test);
+    assert(!p.worker_rf_pwr);
+    np.flags[0]=S31_RUNTIME_RF_PWR_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rf_pwr && p.worker_bias_vendor && p.worker_bias_read);
+    for (unsigned i=0;i<ARRAY_SIZE(conflicts);i++) {
+        np.flags[26]=conflicts[i];
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    }
+    np.flags[26]=NULL;
     for(unsigned i=1;i<=7;i++){
         const char *saved=np.flags[i];
         np.flags[i]=NULL;
@@ -671,9 +755,9 @@ int main(void)
         BIAS_ECHO, BIAS_BUSY, BIAS_LATE, BIAS_DEADLINE, BIAS_GRANT,
         BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_MARGIN,
     };
-    for(unsigned release=0;release<6;release++)
+    for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -742,6 +826,55 @@ int main(void)
         }
 
         assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-ENOTTY && !ana_writes);
+        if (release==6) {
+            p.worker_rf_pwr=p.worker_bias_vendor=true;
+            assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EINVAL);
+            assert(!call(S31_PHY_WORKER_BIAS_READ,NULL) && w.bias_read_seen);
+            model_vendor=model_trial=true;
+            ana_writes=ana_commands=0;
+            rf_fault=n;
+            switch (rf_fault) {
+            case RF_BASELINE: pmu[0x184/4]=1; break;
+            case RF_NO_BB_I2C: pmu[0x1c8/4]^=BIT(28); break;
+            case RF_HP_POWER: pmu[0x1c/4]^=1; break;
+            case RF_PERI: pmu[0x208/4]^=BIT(31); break;
+            case RF_INVERSE: bias_fault=BIAS_ECHO; trial_fault_at=19; break;
+            default: break;
+            }
+            long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (rf_fault==RF_BASELINE || rf_fault==RF_NO_BB_I2C) {
+                assert(rc==-EOPNOTSUPP && !s31_icg_bench_fault);
+                assert(!ana_writes && !rf_stores && !p.worker_bias_m0_store_pending);
+            } else if (rf_fault==RF_HP_POWER || rf_fault==RF_PERI) {
+                assert(rc==-EIO && s31_icg_bench_fault);
+                assert(!ana_writes && !rf_stores);
+            } else if (rf_fault==RF_OK || rf_fault==RF_BAD_SDM) {
+                assert(rc==(rf_fault==RF_OK ? S31_PHY_WORKER_RF_PWR_READY : -ENODATA));
+                assert(w.bias_vendor_seen && !s31_icg_bench_fault && rf_dwelled);
+                assert(rf_stores==2 && rf_reads==2 && rf_selector_restored);
+                assert(!pmu[0x184/4] && ana_commands==25 && slave_writes==4);
+                assert(slave[0]==0x77 && slave[1]==0x77);
+                assert(!p.worker_bias_m0_store_pending && !p.worker_bias_bit1_attempted);
+                assert(!memcmp(p.held_ana,reference,sizeof(reference)));
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EALREADY);
+            } else {
+                assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
+                assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
+                assert(ana_commands==(rf_fault==RF_INVERSE ? 19u : 14u));
+                assert(slave_writes==(rf_fault==RF_INVERSE ? 3u : 2u));
+                unsigned expected_stores=rf_fault==RF_PAUSE_DRIFT ? 0 :
+                    (rf_fault==RF_POWER_OFF || rf_fault==RF_BIAS_LATCH ||
+                     rf_fault==RF_INVERSE) ? 2 : 1;
+                assert(rf_stores==expected_stores);
+                unsigned stopped=writes;
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+            }
+            continue;
+        }
+
         if(release==5){
             p.worker_bias_vendor=true;
             assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EINVAL && !ana_writes);
@@ -1070,6 +1203,7 @@ int main(void)
     puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
+    puts("S31_WORKER_RF_PWR_MODEL_PASS 17 cases, exact command order, no WT/peri writes");
     puts("S31_WORKER_BIAS_VENDOR_MODEL_PASS 25 commands, grant loss at every command, wrong readback, profile gating and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 

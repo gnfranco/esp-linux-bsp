@@ -19,6 +19,9 @@ if len(sys.argv) in (3,4):
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
         mode=sys.argv[3]
+        if mode=="rf-pwr":
+            worker_flags.append("-DS31_WORKER_RF_PWR")
+            mode="bias-vendor"
         if mode=="bias-vendor":
             worker_flags.append("-DS31_WORKER_BIAS_VENDOR")
             mode="bias-read"

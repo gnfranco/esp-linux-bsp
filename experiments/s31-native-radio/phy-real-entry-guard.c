@@ -392,10 +392,16 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                  * inverse stores. Vendor timing and production calibration
                  * are outside this gate.
                  */
+#ifdef S31_WORKER_RF_PWR
+                if(worker_command(S31_PHY_WORKER_BIAS_VENDOR,NULL)!=S31_PHY_WORKER_RF_PWR_READY)
+                    _exit(100);
+                static const char passed[]="S31_RF_PWR_PASS\n";
+#else
                 if(worker_command(S31_PHY_WORKER_BIAS_VENDOR,NULL))
                     _exit(100);
-                rf_stage=6;
                 static const char passed[]="S31_BIAS_VENDOR_PASS\n";
+#endif
+                rf_stage=6;
                 (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
                 uc->uc_mcontext.__gregs[0]=ra;
                 return;
@@ -406,7 +412,11 @@ static void fault(int sig, siginfo_t *si, void *ctx)
        pc==(uintptr_t)phy_open_i2c_xpd_new+0xa &&
        (uintptr_t)si->si_addr==0x20704184 &&
        ra==(uintptr_t)phy_rf_init+0x2c && a0==1) {
+#ifdef S31_WORKER_RF_PWR
+        static const char passed[]="S31_REAL_ENTRY_RF_PWR_NEXT_PMU_PASS\n"
+#else
         static const char passed[]="S31_REAL_ENTRY_VENDOR_BIAS_NEXT_PMU_PASS\n"
+#endif
                                    "S31_REAL_ENTRY_RF_PREFIX_PASS\n";
         (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
         _exit(77);
