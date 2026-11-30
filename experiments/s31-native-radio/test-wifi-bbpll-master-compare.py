@@ -48,7 +48,8 @@ static unsigned writes,checks,lose,corrupt_at,cmd,bad_cmd,timeout_cmd,
                 mismatch_cmd,expire_at,time_calls,timeout;
 static unsigned timing_at,timing_bit;
 static u64 now;
-static const unsigned offsets[]={15,0,1,2,3,5,7,8,11};
+static const unsigned offsets[]={15,0,1,2,3,5,7,8,11,9,10,4};
+_Static_assert(ARRAY_SIZE(offsets)==S31_ANA_OBS_COUNT,"sample inventory");
 static const unsigned locations[]={7,1,1,7,8,7,0,0,7,8};
 static const u32 values[]={0xff7d,0x0866,0x0866,0x2d,0x204,
                             0xff7d,0x0866,0x0866,0x2d,4};
@@ -151,7 +152,7 @@ int main(void)
     reset();assert(!s31_runtime_bbpll_compare(&p));regs[0]^=1;
     s31_prepared_ana_sample(&p,p.held_ana);
     assert(s31_runtime_bbpll_compare(&p)==-EIO && writes==10);
-    printf("BBPLL_MASTER_COMPARE_MODEL_PASS 3 cycles, %u grant/drift boundaries, %u expiry boundaries, 12 command faults, 13 admission faults\n",total_checks,total_time);
+    printf("BBPLL_MASTER_COMPARE_MODEL_PASS 3 cycles, %u grant/drift boundaries, %u expiry boundaries, 12 command faults, %u admission faults\n",total_checks,total_time,(unsigned)S31_ANA_OBS_COUNT+4);
     return 0;
 }
 """

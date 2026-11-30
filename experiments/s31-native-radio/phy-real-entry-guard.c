@@ -549,6 +549,10 @@ static int child(unsigned cpu)
     armed=0;
     return 8; /* Return instead of expected trap is failure. */
 }
+#ifndef S31_WORKER_EXPIRY_WAIT
+#define S31_WORKER_EXPIRY_WAIT 2
+#endif
+
 int main(void)
 {
     _Static_assert(sizeof(esp_phy_init_data_t)==128,"init ABI");
@@ -562,7 +566,7 @@ int main(void)
             return 2;
 #ifdef S31_WORKER_MEDIATED
         /* The kernel, not this exiting worker, owns the deadline. */
-        sleep(2);
+        sleep(S31_WORKER_EXPIRY_WAIT);
 #endif
     }
 #ifdef S31_WORKER_MEDIATED
@@ -570,7 +574,7 @@ int main(void)
     uint32_t value;
     if(fd<0 || ioctl(fd,S31_PHY_WORKER_START))
         return 3;
-    sleep(2);
+    sleep(S31_WORKER_EXPIRY_WAIT);
     if(ioctl(fd,S31_PHY_WORKER_READ_BB,&value)!=-1 || errno!=ESTALE ||
        ioctl(fd,S31_PHY_WORKER_START)!=-1 || errno!=EALREADY || close(fd))
         return 4;
