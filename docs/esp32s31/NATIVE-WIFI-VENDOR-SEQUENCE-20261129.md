@@ -1185,3 +1185,100 @@ UART b278ff290054d6eac88a6859063ba55c21cb97857ea7c84932bb3e76a0328516;
 oracle 570fe09256c16bd75679abe64bdad06d83604324af2e0859cf80fd003877ed18;
 restored 320a770f081bca897abca1d1839103121e8adbf58d76af209035ba0ba06d6afd;
 restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+
+## Linux powered continuation baseline
+
+Baseline is physical PASS Linux 666bdff60e3e and BSP cc8d33b.
+The pinned official ECO0 ROM ELF (esp-rom-elfs/20260528) SHA256 is
+a52ad7513deb656a910a5740125f1cce2c7941f11ce57213b7b43aea93d5ab87.
+Private rom-continuation.txt SHA256 is
+dd7be629387895decc908a34e61500c1eb259409061e390d6af655e5c15900b9.
+The ELF and disassembly stay private.
+
+The optional esp,phy-rf-observe property requires esp,phy-rf-pwr and the
+existing FE observation profile. It samples after both SDM reads agree
+on the qualified ready word, while RF_PWC is on and both checked BIAS
+stores are still in effect. Twice read FE offsets 0x884, 0x890, 0x448
+and analog offsets 0x24, 0x28, 0x2c, 0x18. These are the PBUS command
+latch and status, FE ADC-rate control word, three REGI2C timing words
+and analog master setup word. The existing exact DT resource checks
+require FE 0x20100000/0x894 and analog 0x2010f800/0x40. The final FE
+read occupies bytes 0x890 through 0x893. The overlay adds one boolean
+to the validated bench DTB without changing its register tuples.
+
+The first write boundary is PBUS clear. The ECO0 command uses a
+trigger at 0x20100884 bit 1 and completion at 0x20100890 bit 31.
+The reference clears twelve target fields across six selectors in
+debug mode, then switches to work mode. Its wrapper captures REGI2C
+latch/selector/route, so the unchanged reference words around the
+17 us PBUS interval provide no target readback. The command latch
+does not capture the pre-clear contents. The cached material has
+the mode-helper entry points but no verified inverse for the
+addressed PBUS state or the complete mode transition. A command
+latch read or deasserted BUSY therefore cannot qualify a reversible
+clear. The Linux snapshot issues no PBUS or new REGI2C command.
+
+The next ROM stage edits SDA side guard and SCL pulse duration in
+both software masters and the hardware master, per the cached SDK
+i2c_ana_mst_reg.h. This differs from selecting the already-checked
+MODEM_SYSCON 160 MHz source. Saving three digital words does not
+establish ownership of all users of that shared timing. BBPLL host0
+slave 0x66 reg4 bits 3:2 are cleared by the next stage. The cached
+regi2c_bbpll.h names other fields in reg4 but leaves those two bits
+unnamed. A controlled masked change needs a qualified route, a
+verified save/readback/inverse and independent BBPLL health, with
+the impact on other clock users established first. ADC-rate setup
+also writes those BBPLL bits and changes FE+0x448 bits 1:0. Master
+setup changes 0x2010f818 bits 10:9 and 6 in a common configuration
+word with live read-only status. Both stages remain deferred.
+
+The profile reserves 30 ms of lease time for sampling. The original
+100 ms SDM deadline is retained, and the RF window through the
+inverse grows by 30 ms once a valid SDM pair admits observation.
+Sampling has its own 30 ms phase cap and does two fixed passes without
+polling. Existing final BBPLL hardware polling and final phase
+deadlines remain separate. Full resource and session checks bracket
+the snapshot. Unavailable or unstable data, a set trigger or BUSY
+sample, or a local sampling deadline yields ENODATA after the normal
+RF-off, BIAS inverse and final dual-master BBPLL checks complete.
+Loss of the verified context, session or RF window, or a failed
+inverse, follows the existing fault quarantine and keeps the applicable
+uncertainty flags set. An idle snapshot is diagnostic and establishes
+neither PBUS target contents nor RF silence. The guard continues
+to stop the vendor routine at its existing boundary.
+
+Physical qualification is pending. For the next authorized bench,
+run the known-good profile as control, then apply
+wifi-runtime-worker-rf-observe.dtso to the same qualified RF bench
+DTB and use the same RF-power guard and prior per-hart owner sequence.
+Keep the verified rollback available. On each hart, capture generation,
+SDM and the seven raw words with the phase time. Require an idle
+snapshot, the normal RF-off and BIAS inverses, healthy BBPLL lock and
+calibration status on both masters, exact selector/route recovery, and
+normal lease expiry and release. Check SMP, SAR and the prior Ethernet,
+USB and rollback criteria. Treat any guard refusal or quarantine as
+a stop condition for the candidate. Preserve per-hart raw observations
+without requiring cross-hart word identity.
+
+Before advancing to a PBUS write candidate, audit the official mode
+body and a supported PBUS target-read primitive against the pinned ROM.
+On the separate official reference, capture mode and latch/status
+before and after clear, and establish how to obtain and verify all
+twelve original target values with TX/RX disabled. Establish which
+targets and mode fields Linux can exclusively own and safely restore.
+Those results are the prerequisite for a bounded PBUS-only write
+candidate. Shared REGI2C timing needs a separate ownership decision.
+
+## 2026-11-30: physical powered PBUS observation and vendor readback
+
+Supersedes the pending physical qualification above. Linux 40cdf55113c33c8bd7b3a6e1db0c1ad72a6bedff; host worker model 171 RF power cases plus 15 observation cases PASS; BBPLL independent model PASS. Incremental XIP build PASS. Candidate DTB 12300 bytes, XIP 4273868 bytes, SHA256 ae21a109a481036fa5fa3f1629ea489d8dae6b6c1c0c1a0cefaab56165d4505c and 7a83c2a35d1f979df826ab7449eda1d73c24a9dcb842d5b42b8e84b14e4dd0f6. Extended exact erase-span rollback from the verified full backup: DTB 0x300000/0x4000, XIP 0x500000/0x414000; SPL unchanged from prior qualified candidate. Verified baseline and candidate whole 16 MiB digests.
+
+Both harts (generations 1/2) returned idle PBUS command/status 5ffa0000/00800a50, ADC 16100000, timing 00000042/00000042/00000042, master 2900e408, elapsed 12666/12689 us. RF-off and BIAS inverse PASS, BBPLL four reads per hart all 00c20866, route/selector recovery PASS, three BBPLL and runtime cycles PASS, prepared-owner and handoff PASS. Whole original flash digest restored, SMP0-1, Ethernet, USB HS and runtime PASS, UART free, FINAL_STATUS=0. Private Orion s31-runtime-worker-rf-observe-20261130 session SHA256 c86fa7fccebae2651c6e716e3822dbe6eefb7c37aea83900bbdf638952d94f21; owner 6838124d35a1067fde37ed4e7b089d0c100f9594d6ff0b2d4fcbedbc8ec91ba9; restore verification 6b7bf4f52b672b199f47a50cbacbf435fb3c7598d17b13385e8e3190eed84a06.
+
+Pinned ECO0 ROM inspection identified phy_pbus_rd as a direct read of nine-bit fields in FE+0x894..0x8a4. The present Linux FE mapping ends at 0x893, so do not read past it. Selector 5 banks 1/2 alias the same observed field; twelve commands therefore have eleven distinct mapped read fields. Six separate configuration words at FE+0x854..0x868 are saved/restored by the vendor helpers; they are not established as the force-test target storage. Force-mode entry changes FE+0x88c bit 26 and FE+0x884 bit 0; exit reverses those bits and has a conditional additional FE operation outside the current resource. Mode transition ownership remains unqualified. Private ROM audit digest bfccc493068ba3d2d7ea7483a4d55f59666350928fac162e29e75fa9968cbc4b; no ROM bytes or disassembly published.
+
+The standalone vendor-phy-oracle-pbus reference adds two read-only snapshots around the official clear routine. Both 14-word snapshots were stable with RF powered. All observed fields started zero; four fields, selectors 2/3 banks 1/2, became 0x100; others remained zero. This corrects the shorthand 'clear': eight commands write zero and four write 0x100. Raw words changed only at 0x884 (5ffa0000 -> 5ffb400c), 0x898 (0 -> 00000100), and 0x89c (0 -> 04020100). The six configuration words and mode/status words 0x88c/0x890 remained identical. All thirteen official calibration stages through RFPLL passed. This proves observation of expected vendor post-state, not independent inverse or exclusive ownership. A command latch is not a target readback.
+
+Next: extend the exact owned FE range for the five readback words (up to 0x8a8 exclusive) and the existing mode word, qualify Linux powered pre-state without commands; then design a bounded PBUS-only transaction using the read mapping and separate mode ownership, with conditional work-mode branch excluded unless independently owned. Do not write to aliased targets based on an assumed independent readback. Do not yet reproduce shared REGI2C timing changes or claim RFPLL under Linux. No upstream PR for the experimental radio changes.
+
+Vendor reference full 16 MiB rollback digest PASS, restored Linux runtime PASS, UART free, FINAL_STATUS=0. Session SHA256 f505c0b4e63fdf86f130c588feee8ce050438227e737d34e37f36b40f933677f; oracle 7cf341f17e41760a775064a4ef2437b00d88490ad4710d0f2191851994102a8e; restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c. Both benches left the original Linux flash restored. The previous Codex invocation timed out with status 124; independent build and model validation supersede that incomplete invocation.

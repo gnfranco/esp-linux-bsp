@@ -79,7 +79,7 @@ struct s31_prepared_bench {
     struct s31_prepared_session session;
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_vendor,worker_bias_bit1_attempted, runtime_bbpll_m0;
-    bool worker_rf_pwr, worker_rf_status_active, bbpll_route_attempted;
+    bool worker_rf_pwr, worker_rf_observe, worker_rf_status_active, bbpll_route_attempted;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
@@ -191,6 +191,13 @@ static u32 final_result;
 static enum rf_fault rf_fault;
 static unsigned rf_stores, rf_reads, rf_off_wait;
 static bool rf_dwelled, rf_selector_restored;
+enum observe_case {
+    OBS_DISABLED, OBS_IDLE, OBS_UNSTABLE, OBS_UNAVAILABLE, OBS_BUSY, OBS_TRIGGER,
+    OBS_PHASE, OBS_WINDOW, OBS_SESSION, OBS_GRANT, OBS_POWER, OBS_CLOCK,
+    OBS_OFF, OBS_INVERSE, OBS_BAD_SDM, OBS_ADMISSION, OBS_CASE_COUNT
+};
+static enum observe_case observation_case;
+static unsigned observation_reads;
 
 static u32 slave[2];
 static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample);
@@ -219,6 +226,37 @@ static int s31_start_hold_locked(struct s31_prepared_bench *x)
 {assert(x==&p);r.session.lease.phase=S31_CAL_PREPARED;r.session.lease.live.generation=1;r.deadline_ms=1000;return 0;}
 static u32 readl(void *addr)
 {
+if (addr==fe+0x884/4 || addr==fe+0x448/4 ||
+    (addr==fe+0x890/4 && (observation_reads==1 || observation_reads==4))) {
+    assert(p.worker_rf_observe && rf_stores==1 && rf_reads==2 && ana_commands==14);
+    assert(slave[0]==0xaf && slave[1]==0x7f);
+    if (!observation_reads)
+        assert(pmu[0x184/4]==0xffff0000);
+    ++observation_reads;
+    if (addr==fe+0x884/4) {
+        if (observation_case==OBS_UNSTABLE && observation_reads==4)
+            return BIT(2);
+        if (observation_case==OBS_UNAVAILABLE)
+            return U32_MAX;
+        if (observation_case==OBS_TRIGGER)
+            return BIT(1);
+        if (observation_case==OBS_PHASE)
+            now_us+=31000;
+        if (observation_case==OBS_WINDOW)
+            now_us+=131000;
+        if (observation_case==OBS_SESSION)
+            now=r.deadline_ms;
+        if (observation_case==OBS_GRANT)
+            grant_lost=true;
+        if (observation_case==OBS_POWER)
+            pmu[0x184/4]=0;
+        if (observation_case==OBS_CLOCK && observation_reads==1)
+            pmu[0x1d4/4]^=1;
+    }
+    if (addr==fe+0x890/4 && observation_case==OBS_BUSY)
+        return BIT(31);
+    return *(u32 *)addr;
+}
 if (addr==final_poll_addr) {
     if (final_case==FINAL_LATE_COMPLETION)
         now_us+=10000;
@@ -237,6 +275,9 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    assert(addr!=fe+0x884/4 && addr!=fe+0x448/4 &&
+           addr!=ana+0x24/4 && addr!=ana+0x28/4 && addr!=ana+0x2c/4);
+    assert(addr!=fe+0x890/4 || !p.worker_rf_status_active);
     if (p.worker_rf_pwr && addr==pmu+0x184/4) {
         assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
         assert(rf_dwelled && ana_commands==14 && slave[0]==0xaf && slave[1]==0x7f);
@@ -515,6 +556,9 @@ static void reset(void)
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
     model_vendor=p.worker_rf_pwr=p.worker_rf_status_active=rf_dwelled=rf_selector_restored=false;
     rf_fault=RF_OK;
+    p.worker_rf_observe=false;
+    observation_case=OBS_DISABLED;
+    observation_reads=0;
     rf_stores=rf_reads=rf_off_wait=final_step=final_success_logs=0;
     final_poll_addr=NULL;
     final_diagnostic[0]='\0';
@@ -619,6 +663,16 @@ static void test_bias_profiles(void)
     np.flags[0]=S31_RUNTIME_RF_PWR_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_rf_pwr && p.worker_bias_vendor && p.worker_bias_read);
+    assert(!p.worker_rf_observe);
+    np.flags[26]=S31_RUNTIME_RF_OBSERVE_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rf_observe);
+    np.flags[0]=S31_RUNTIME_BIAS_VENDOR_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[0]=S31_RUNTIME_RF_PWR_DT;
+    np.flags[2]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[2]=S31_RUNTIME_FE_DT;
     for (unsigned i=0;i<ARRAY_SIZE(conflicts);i++) {
         np.flags[26]=conflicts[i];
         assert(s31_check_profile(&dev,&claims)==-EINVAL);
@@ -930,7 +984,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1006,8 +1060,20 @@ int main(void)
             model_vendor=model_trial=true;
             ana_writes=ana_commands=0;
             rf_fault=n<RF_FINAL_CASES?n:RF_OK;
-            if (n>=RF_FINAL_CASES)
+            if (n>=RF_FAULT_COUNT) {
+                observation_case=n-RF_FAULT_COUNT+1;
+                p.worker_rf_observe=true;
+                if (observation_case==OBS_OFF)
+                    rf_fault=RF_POWER_OFF;
+                if (observation_case==OBS_INVERSE)
+                    rf_fault=RF_INVERSE;
+                if (observation_case==OBS_BAD_SDM)
+                    rf_fault=RF_BAD_SDM;
+                if (observation_case==OBS_ADMISSION)
+                    now=r.deadline_ms-530;
+            } else if (n>=RF_FINAL_CASES) {
                 final_case=n-RF_FINAL_CASES;
+            }
             if (final_case==FINAL_CHANGED)
                 final_result=0x00c20866;
             if (final_case==FINAL_STABLE_OTHER) {
@@ -1030,6 +1096,33 @@ int main(void)
             default: break;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (observation_case==OBS_ADMISSION) {
+                assert(rc==-ESTALE && !ana_writes && !rf_stores && !observation_reads);
+                assert(!s31_icg_bench_fault && !p.worker_bias_m0_store_pending);
+                continue;
+            }
+            if (observation_case) {
+                assert(observation_reads==(observation_case==OBS_BAD_SDM ? 0 : 6));
+                if (observation_case>=OBS_WINDOW && observation_case<=OBS_INVERSE) {
+                    assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
+                    assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
+                    assert(rf_stores==(observation_case>=OBS_OFF ? 2 : 1));
+                    unsigned stopped=writes;
+                    now=r.deadline_ms;
+                    s31_runtime_expiry_work(&p.expiry);
+                    assert(writes==stopped);
+                } else {
+                    assert(rc==(observation_case==OBS_IDLE ? S31_PHY_WORKER_RF_PWR_READY : -ENODATA));
+                    assert(!s31_icg_bench_fault && w.bias_vendor_seen && rf_stores==2);
+                    assert(!p.worker_rf_status_active && !p.worker_bias_m0_store_pending &&
+                           !p.worker_bias_bit1_attempted && !p.bbpll_route_attempted);
+                    assert(ana_commands==24 && slave_writes==4 && final_step==FINAL_OPS);
+                    assert(slave[0]==0x77 && slave[1]==0x77 && !pmu[0x184/4]);
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EALREADY);
+                }
+                continue;
+            }
+            assert(!observation_reads);
             if (final_case==FINAL_SHORT_LEASE) {
                 assert(rc==-ESTALE && !ana_writes && !rf_stores && !final_step);
             } else if (n>=RF_FINAL_CASES && final_case>=FINAL_WINDOW) {
@@ -1458,6 +1551,7 @@ int main(void)
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_RF_PWR_MODEL_PASS %u cases, per-read health, split deadlines, exact held latches and restore boundaries\n", RF_FAULT_COUNT);
+    printf("S31_WORKER_RF_OBSERVE_MODEL_PASS %u cases, powered reads, inverse and quarantine\n", OBS_CASE_COUNT-1);
     puts("S31_WORKER_BIAS_VENDOR_MODEL_PASS 25 commands, grant loss at every command, wrong readback, profile gating and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 
