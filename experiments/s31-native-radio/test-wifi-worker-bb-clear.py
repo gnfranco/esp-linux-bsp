@@ -80,6 +80,15 @@ enum {
 };
 static unsigned powered_case, powered_step, powered_logs;
 static u32 powered_result;
+enum {
+    ADC_OK, ADC_MASK, ADC_BASELINE, ADC_FINAL_HEALTH, ADC_FINAL_READ,
+    ADC_DROP, ADC_BAD_SECOND=ADC_DROP+4, ADC_GRANT=ADC_BAD_SECOND+4,
+    ADC_LOCAL=ADC_GRANT+4, ADC_LEASE=ADC_LOCAL+4, ADC_DRIFT=ADC_LEASE+4,
+    ADC_PRE_GRANT=ADC_DRIFT+4, ADC_PRE_LOCAL=ADC_PRE_GRANT+4,
+    ADC_PRE_DRIFT=ADC_PRE_LOCAL+4, ADC_CASE_COUNT=ADC_PRE_DRIFT+4
+};
+static unsigned adc_case, adc_stores, adc_reads, adc_logs;
+static const u32 adc_words[]={0x16100000,0x16100002,0x16100003,0x16100002,0x16100000};
 static u64 now, now_us;
 
 static unsigned sw_case, sw_stores;
@@ -137,6 +146,7 @@ struct s31_prepared_bench {
     bool worker_rf_pwr, worker_rf_observe, worker_rf_status_active, bbpll_route_attempted;
     bool worker_sw_timing,worker_sw_timing_pending,worker_bbpll_reg4;
     bool worker_powered_reg4,worker_powered_reg4_pending;
+    bool worker_adc_digital,worker_adc_digital_pending;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
@@ -231,6 +241,11 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt,"modem-worker digital ADC verified ",sizeof("modem-worker digital ADC verified ")-1)) {
+        assert(adc_stores==4 && adc_reads==12 && final_step==FINAL_OPS);
+        assert(!p.worker_adc_digital_pending && !p.worker_powered_reg4_pending);
+        ++adc_logs;
+    }
     if (powered_case==POWERED_SHORT_PHASE &&
         !strncmp(fmt,"modem-worker REGI2C SW timing verified ",
                  sizeof("modem-worker REGI2C SW timing verified ")-1))
@@ -423,6 +438,24 @@ for(unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++) {
     if(observation_case==OBS_PBUS_PHASE && pbus_reads==24) now_us+=31000;
     return pbus_words[i];
 }
+if (addr==fe+0x448/4 && p.worker_adc_digital && powered_step==6) {
+    unsigned read=++adc_reads;
+    if (rf_stores==2) {
+        assert(final_step==FINAL_OPS && p.worker_adc_digital_pending);
+        return fe[0x448/4]^(adc_case==ADC_FINAL_READ && read==12);
+    }
+    assert(rf_stores==1 && adc_stores<=4);
+    if (read%2==0 && adc_stores<4) {
+        if (adc_case==ADC_PRE_GRANT+adc_stores)
+            grant_lost=true;
+        if (adc_case==ADC_PRE_LOCAL+adc_stores)
+            now_us+=101000; /* exceed the fixed 100 ms phase */
+        if (adc_case==ADC_PRE_DRIFT+adc_stores)
+            fe[0x854/4]^=1;
+    }
+    return fe[0x448/4]^((!adc_stores && adc_case==ADC_BASELINE) ||
+                       (adc_stores && read%2==0 && adc_case==ADC_BAD_SECOND+adc_stores-1));
+}
 if (addr==fe+0x884/4 || addr==fe+0x448/4 ||
     (addr==fe+0x890/4 && (observation_reads==1 || observation_reads==4))) {
     assert(p.worker_rf_observe && rf_stores==1 && rf_reads==2 && ana_commands==14);
@@ -567,6 +600,26 @@ static void writel(u32 value,void *addr)
     }
     for(unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++)
         assert(addr!=fe+pbus_offsets[i]/4);
+    if (addr==fe+0x448/4 && p.worker_adc_digital) {
+        unsigned step=adc_stores++;
+        assert(step<4 && adc_reads==2*(step+1));
+        assert(rf_stores==1 && powered_step==6 && slave_writes==2);
+        assert(p.worker_adc_digital_pending && !grant_lost);
+        assert(ana[0x20/4]==4 && ana[S31_ANA_CONF1/4]==0xffed);
+        assert(fe[0x448/4]==adc_words[step] && value==adc_words[step+1]);
+        ++writes;
+        if (adc_case!=ADC_DROP+step)
+            fe[0x448/4]=value;
+        if (adc_case==ADC_GRANT+step)
+            grant_lost=true;
+        if (adc_case==ADC_LOCAL+step)
+            now_us+=101000; /* exceed the fixed 100 ms phase */
+        if (adc_case==ADC_LEASE+step)
+            now=r.deadline_ms;
+        if (adc_case==ADC_DRIFT+step)
+            ana[0x2c/4]^=1;
+        return;
+    }
     assert(addr!=fe+0x884/4 && addr!=fe+0x448/4 &&
            addr!=ana+0x24/4 && addr!=ana+0x28/4 && addr!=ana+0x2c/4);
     assert(addr!=fe+0x890/4 || !p.worker_rf_status_active);
@@ -942,6 +995,9 @@ static void reset(void)
     powered_case=powered_step=powered_logs=0;
     powered_result=0x00630466;
     p.worker_powered_reg4=p.worker_powered_reg4_pending=false;
+    p.worker_adc_digital=p.worker_adc_digital_pending=false;
+    adc_case=adc_stores=adc_reads=adc_logs=0;
+    fe[0x448/4]=adc_words[0];
     p.worker_bbpll_reg4=false;
     p.worker_sw_timing=p.worker_sw_timing_pending=false;
     p.worker_rf_observe=p.worker_pbus_read=p.worker_pbus_inverse=p.worker_pbus_group=false;
@@ -978,7 +1034,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[33]; };
+struct device_node { const char *flags[34]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1092,8 +1148,13 @@ static void test_bias_profiles(void)
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_bbpll_reg4 && s31_worker_rf_final_ms(&p)==200);
     assert(p.worker_powered_reg4 && s31_worker_rf_window_ms(&p)==250);
+    np.flags[33]=S31_RUNTIME_ADC_DIGITAL_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_adc_digital && s31_worker_rf_window_ms(&p)==450);
     np.flags[32]=NULL;
-    assert(!s31_worker_register(&claims,&np) && !p.worker_powered_reg4);
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[33]=NULL;
+    assert(!s31_worker_register(&claims,&np) && !p.worker_powered_reg4 && !p.worker_adc_digital);
     np.flags[30]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[31]=NULL;
@@ -1424,7 +1485,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1519,6 +1580,15 @@ int main(void)
                                 powered_case=reg4_case-REG4_CASE_COUNT;
                                 reg4_case=REG4_OK;
                                 final_case=FINAL_VARIATION;
+                                if (powered_case>=POWERED_CASE_COUNT) {
+                                    p.worker_adc_digital=true;
+                                    adc_case=powered_case-POWERED_CASE_COUNT;
+                                    powered_case=POWERED_OK;
+                                    if (adc_case==ADC_MASK)
+                                        powered_result=0x00670466;
+                                    if (adc_case==ADC_FINAL_HEALTH)
+                                        reg4_case=REG4_HEALTH;
+                                }
                                 if (powered_case==POWERED_CHANGED)
                                     powered_result=0x001d0466;
                                 if (powered_case==POWERED_SHORT_LEASE)
@@ -1591,6 +1661,34 @@ int main(void)
             default: break;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (p.worker_adc_digital) {
+                unsigned stopped=writes;
+                assert(powered_step==6);
+                if (adc_case==ADC_OK || adc_case==ADC_MASK) {
+                    assert(rc==(adc_case==ADC_OK?S31_PHY_WORKER_RF_PWR_READY:-ENODATA));
+                    assert(adc_stores==(adc_case==ADC_OK?4:0));
+                    assert(adc_reads==(adc_case==ADC_OK?12:0));
+                    assert(adc_logs==(adc_case==ADC_OK?1:0));
+                    assert(!p.worker_adc_digital_pending && !p.worker_powered_reg4_pending);
+                    assert(!s31_icg_bench_fault && rf_stores==2 && reg4_logs==1 && powered_logs==1);
+                    assert(fe[0x448/4]==adc_words[0] && slave_writes==4);
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EALREADY);
+                } else {
+                    unsigned attempted=adc_case==ADC_BASELINE?0:4;
+                    if (adc_case>=ADC_PRE_GRANT)
+                        attempted=(adc_case-ADC_PRE_GRANT)%4;
+                    else if (adc_case>=ADC_DROP)
+                        attempted=1+(adc_case-ADC_DROP)%4;
+                    assert(rc==-EIO && adc_stores==attempted && !adc_logs && !powered_logs);
+                    assert(s31_icg_bench_fault && p.worker_adc_digital_pending==(attempted!=0));
+                    assert(rf_stores==((adc_case==ADC_FINAL_HEALTH || adc_case==ADC_FINAL_READ)?2:1));
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                    now=r.deadline_ms;
+                    s31_runtime_expiry_work(&p.expiry);
+                }
+                assert(writes==stopped);
+                continue;
+            }
             if (p.worker_powered_reg4) {
                 unsigned stopped=writes;
                 if (powered_case==POWERED_SHORT_LEASE) {
@@ -2235,6 +2333,8 @@ int main(void)
     puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
+    printf("S31_WORKER_ADC_DIGITAL_MODEL_PASS %u cases, four exact stores and no replay\n",
+           ADC_CASE_COUNT);
     printf("S31_WORKER_POWERED_REG4_MODEL_PASS %u cases, exact powered context and no replay\n",
            POWERED_CASE_COUNT);
     printf("S31_WORKER_BBPLL_REG4_MODEL_PASS %u cases, read boundaries, exact restore and quarantine\n", REG4_CASE_COUNT);
