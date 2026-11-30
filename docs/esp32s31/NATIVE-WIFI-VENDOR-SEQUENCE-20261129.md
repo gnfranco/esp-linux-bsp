@@ -265,3 +265,49 @@ Next gate: observe PMU+0x208 during Linux boot and prepared grant with
 experimental SPL. Existing strict 0x40000000 predicates must not be
 silently weakened; use isolated profile with exact expected handoff,
 verify SAR/LP/PAU invariants and run read-only BIAS control first.
+
+## Combined SPL and Linux read-only BIAS experiment
+
+Linux 0e3a05df519b5a0d6ea8f232880aec95e23d4d4c, BSP
+b753e7c524d1e1176ad7ba073852d2808492f68f, SPL 02feb59eb16673a8.
+Default-off esp,phy-bias-rel requires exact PMU+0x208=0xc0000000;
+mutually exclusive with old BIAS properties, no BIAS slave writes.
+Existing analog sample/BBPLL/FE clock predicates use exact profile value;
+new profile additionally checks prepared journal, runtime grant before
+and after SAR checks, and boot admission. Legacy 0x40000000 retained.
+This is not a general read-only profile: qualified FE/BB prefix and
+selector/CTRL read commands still write their existing control registers.
+Worker and BBPLL model tests PASS normal and ASan/UBSan, including wrong
+PMU state, mid-command drift, and disabled BIAS write ioctls; analog
+predicate 24 negative conditions PASS. BBPLL test extraction repaired
+for current function boundaries. Strict checkpatch 0/0/0. Kernel XIP
+4265676 bytes, SHA256 f5e333100e792db431e4c90fad7ec99f7a840a270cd69437e0275ba37c5206ff.
+DTB 12271 bytes, SHA256 bbd25cfb1bdfa81b76cb77c48c6265197b370b8839e9c1cbe4a1453f9c5fd8c3.
+Guard gzip byte-identical to prior read profile, 122 ROM assignments,
+RF_EXECUTION_ALLOWED=false. Transport hash verified both hosts.
+
+One physical cycle with exact three flash spans 0x2000/0xa000,
+0x300000/0x3000, 0x500000/0x412000; baseline and candidate whole flash
+verified. SPL PMU transition 40000000->c0000000 PASS. Linux probe
+expected=c0000000 actual=c0000000 and IDLE samples agree. Both harts
+BIAS0=77 BIAS1=77 BBPLL CTRL1=00c10866, same as previous profile.
+Clock vector 00000187/00000005/5dc00000/2100e408/c0000000; only last
+word differs from previous qualified vector. Three dwells 1104,1109,
+1014 ms; cumulative SAR checks 3113,6159,6500. BBPLL six reads, owner
+claims, restricted access, handoff, PM veto, clean detach PASS; no RF.
+SPL_AND_LINUX_BIAS_RELEASE_PASS. Exact three-span restore and entire
+16 MiB digest PASS; original Linux SMP/eth0/USB and clean kernel log,
+UART_FREE, FINAL_STATUS=0. No exhaustive peripheral regression.
+Private evidence Orion s31-runtime-worker-bias-released-20261129:
+session 28b375939e22d35054c2176f57b0dce9cc448de0f40bdf8110996734d8ea30a1;
+candidate UART 0831c0b2a315ee21b53e7164e779295e9b86d744038fec02916aff63d705429d;
+owner log d89a83caa2bdcf1420c6dd427be4690411de5792591d4b2f9862eee5a698e711;
+restored UART b722cd8498158e7ea527ad7a92a106036a8f53e5361fdc34c76b9f15fae4688d.
+U-Boot personal push not confirmed (GitHub commit query returned 422);
+byte-exact format-patch preserved separately in BSP experimental directory,
+SHA256 2b5a63550e5f991a52e85218e97e214d1a2871c0a990f8159b726a88cca4fab1.
+Apply only to U-Boot base 7c053400, not automatically to Linux patches.
+Next: compare vendor route/callback and command semantics, especially
+ROM bit26 and first bias pair, before enabling changed-value writes.
+The PMU release alone did not change readback; causation of prior
+changed-value failure remains unresolved. Do not copy reserved bits.

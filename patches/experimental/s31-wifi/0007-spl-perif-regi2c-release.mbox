@@ -1,0 +1,82 @@
+From 02feb59eb16673a8c4b811bdb9f10b21b63be0ec Mon Sep 17 00:00:00 2001
+From: Glauber Franco <gnfranco@gmail.com>
+Date: Sun, 29 Nov 2026 22:18:21 -0300
+Subject: [PATCH] board: esp32s31: qualify optional SPL peripheral REGI2C reset
+ release
+
+Signed-off-by: Glauber Franco <gnfranco@gmail.com>
+---
+ board/espressif/esp32s31/Kconfig |  9 +++++++++
+ board/espressif/esp32s31/spl.c   | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/board/espressif/esp32s31/Kconfig b/board/espressif/esp32s31/Kconfig
+index 5bdc9b55..cfdb9e26 100644
+--- a/board/espressif/esp32s31/Kconfig
++++ b/board/espressif/esp32s31/Kconfig
+@@ -17,4 +17,13 @@ config BOARD_SPECIFIC_OPTIONS
+ 	select GENERIC_RISCV
+ 	select SUPPORT_SPL
+ 
++config S31_SPL_PERIF_REGI2C_RELEASE
++	bool "Experimental SPL peripheral REGI2C reset release"
++	depends on SPL
++	default n
++	help
++	  Bench-only opt-in for the already-powered peripheral analog I2C
++	  domain. Release its documented active-low reset before OS handoff.
++	  Never assert reset or alter PLL or RF calibration registers.
++
+ endif
+diff --git a/board/espressif/esp32s31/spl.c b/board/espressif/esp32s31/spl.c
+index 35104870..7ea46c0c 100644
+--- a/board/espressif/esp32s31/spl.c
++++ b/board/espressif/esp32s31/spl.c
+@@ -56,6 +56,34 @@ void harts_early_init(void)
+ 	writel(0, tg0 + S31_TIMG0_WDT_WPROTECT);
+ }
+ 
++#ifdef CONFIG_S31_SPL_PERIF_REGI2C_RELEASE
++/* PMU ANA_PERI_PWR_CTRL, ESP32-S31 SDK 08e0d30a. The boot hart
++ * executes this once; the other hart has not entered the OS. Only
++ * release an already-powered domain. Never pulse a shared reset.
++ */
++#define S31_PMU_ANA_PERI_PWR_CTRL	0x20704208U
++#define S31_PMU_XPD_PERIF_I2C		BIT(30)
++#define S31_PMU_RSTB_PERIF_I2C		BIT(31)
++
++static void s31_spl_perif_regi2c_release(void)
++{
++	void *reg = (void *)S31_PMU_ANA_PERI_PWR_CTRL;
++	u32 before = readl(reg), after;
++
++	if (before != S31_PMU_XPD_PERIF_I2C &&
++	    before != (S31_PMU_XPD_PERIF_I2C | S31_PMU_RSTB_PERIF_I2C)) {
++		printf("S31-PERIF-REGI2C SKIP before=%08x\n", before);
++		return;
++	}
++	if (!(before & S31_PMU_RSTB_PERIF_I2C))
++		writel(before | S31_PMU_RSTB_PERIF_I2C, reg);
++	after = readl(reg);
++	printf("S31-PERIF-REGI2C %s before=%08x after=%08x\n",
++	       after == (before | S31_PMU_RSTB_PERIF_I2C) ? "PASS" : "FAIL",
++	       before, after);
++}
++#endif
++
+ void spl_board_init(void)
+ {
+ 	puts("ESP32-S31 SPL active\n");
+@@ -86,6 +114,9 @@ void spl_board_init(void)
+ 	s31_spl_mpll_enable();
+ 	s31_spl_cpu_switch_to_cpll();
+ 	s31_spl_systimer_clk_init();
++#ifdef CONFIG_S31_SPL_PERIF_REGI2C_RELEASE
++	s31_spl_perif_regi2c_release();
++#endif
+ }
+ 
+ u32 spl_boot_device(void)
+-- 
+2.43.0
+
