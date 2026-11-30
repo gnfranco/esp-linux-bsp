@@ -526,3 +526,27 @@ owner f5fae0339943bebde4e10f89d5d58dcb27fa124c6bbc7dcfc2274ae1148215e7;
 restored bfe2639224a2436fd6f476ec09217a09b24c33dfe8e9816c76f84f0a7452d1f0.
 Next qualify fixed idempotent BIAS write control separately under the
 combined exact grant/latch contract before considering changed values.
+
+## Combined dual-master BBPLL and idempotent BIAS candidate
+
+Linux 477f6bf507dc511fbe6e4e3e70650a09c50bb8b2.
+Separate default-off esp,phy-bias-m0-test profile, dedicated owner,
+released PMU, dual-master BBPLL comparison, required worker and clock
+pair. Reject conflicts and changed-value ioctls. Existing BIAS_READ
+then BIAS_TEST, fixed 0x77 values only, fresh baseline and independent
+double readbacks after each store, final BBPLL latch unchanged.
+Full resource checks before/after commands, remaining verification
+deadline margin; pending-store flag pins owner on uncertainty.
+No new analog command words, reserved bits, or calibration call.
+Codex implemented profile and model under workspace-write sandbox;
+240s limit reached after tests passed, exit 124. Independent rerun
+outside Codex sandbox passed (normal and ASan/UBSan); strict
+checkpatch 0 errors, 0 warnings, 0 checks. New profile model covers
+7 conflicts and 7 missing prerequisites; 32 fault/deadline cases,
+including grant loss after each of 15 commands, and no replay.
+Legacy worker and BBPLL model PASS. XIP build PASS 4265676 bytes,
+SHA256 00c6f0ccb5302ba809e6ec8eb7f2e5dd1b3101980bdf94f8d16961f0163c306f.
+DTB 12275 bytes SHA256 db23038bc60df7d865f4fb636e343e3c0f07c47169eb9ddacc292dcdaa767565.
+Guard SHA256 eee567d27065a2f9f17d3f64a4213253dad5c060cdfd399a5987076f7b9dd062,
+byte-identical to prior qualified BIAS_TEST guard, RF_EXECUTION_ALLOWED=false.
+Reuse active Kbuild, 3.4G available. Physical candidate not yet tested.
