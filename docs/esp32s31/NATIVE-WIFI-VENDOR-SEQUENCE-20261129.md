@@ -112,3 +112,35 @@ could matter, reproduce with matching supported SDK/library before drawing
 conclusions. Consider ROM write routine body and vendor context before
 another changed-value Linux trial. Keep PAU/LP/SAR ownership and existing
 RF guard intact; no PMU reserved write or M-mode broker implementation yet.
+
+## Full backup and offline failure triage
+
+Orion bench/full-backup.bin contains exactly 16777216 bytes; SHA256
+552cbe46d4cba1382fda72bda243d79f3428644e34e48b47f6a0e9d9f34e2494.
+Read-only backup completed; independent esptool full flash digest matched.
+All five stable Linux payloads match byte for byte within the dump.
+Post-backup Linux boot and both harts, Ethernet, USB presence and UART
+release verified. Backup retained privately on Orion, not committed.
+The remote tool refused the proposed reference flash/recovery harness;
+no candidate flash or PHY calibration was executed. Do not treat backup
+verification as a demonstrated full recovery write.
+
+Reviewed the exact failed source at Linux 3277b02dc8b3, not just the
+subsequent diagnostic code. At least one changed-value store was attempted,
+but the archived log has neither the explicit command timeout/echo failure
+nor the explicit BIAS data mismatch message. The attempted-state flag
+remains set until all verification completes, so its fault message alone
+cannot distinguish whether the inverse had already been issued. The old
+code had silent EIO branches in the per-step full resource/deadline checks,
+BBPLL selector transitions, final BBPLL result/latch comparison and last
+selector/latch check. Failure interval from BIAS_TEST marker: 199.531 ms;
+control intervals: 211.942 and 210.761 ms. These times are compatible with
+a late check refusal but cannot determine the failed command. Prioritize
+the final BBPLL/latch and resource checks as hypotheses, not established
+causes; do not conclude that BIAS1 failed to latch or failed to reverse.
+
+The archived ROM snapshots for RF prefix, frequency and shutdown do not
+contain a captured phy_i2c_writeReg entry/body. The symbol map identifies
+0x2f8012f4 but the actual ROM implementation remains unverified.
+The official SDK reference snapshots are still required to establish
+vendor PMU/clock context. No guard relaxation or changed-value trial.
