@@ -910,3 +910,28 @@ Kernel 4269772 bytes SHA256
 DTB and guard unchanged, active Kbuild reused, 3.3 GiB available.
 Physical qualification pending. Core0 SDM readiness demonstrated
 twice on preceding candidates, not a complete calibration.
+
+## Physical asynchronous RF off qualification — final BBPLL boundary
+
+Linux f228e64f9599, BSP 9e68088. Original and candidate whole-flash
+digest PASS. Core0 BIAS read 77/77, BBPLL initial 00c10866.
+RF_PWC baseline zero, clock words 91580002/ffffffff/ffffffff/ffff0000.
+The previous stage-7 refusal was not repeated. The RF midpoint
+(including both SDM reads, power-off and BIAS latch restoration)
+returned successfully and the sequence reached final BBPLL
+comparison after BIAS inverse checks. Final status 00c20866
+differed from initial 00c10866, so exact reference verification
+failed, uncertainty flags retained and owner pinned. No core1
+qualification or full restoration of analog state claimed.
+Both values have previously been seen at valid initial BBPLL
+comparisons on different boots, but this intra-session change
+requires independent dual-master verification and status-field
+audit before any acceptance rule is changed. Do not mask blindly.
+Whole 16MiB flash rollback PASS; restored SMP0-1, Ethernet,
+USB HS 480 Mbps, kernel log screen and UART_FREE PASS.
+FINAL_STATUS=1. Private Orion s31-runtime-worker-rf-power-settle-20261130:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 81b23244bc48557022fcf0c7a5feb020c26ca0d0ebdc267d37f304d2d5b0ef9b;
+owner 117c780bcdfec8c197afbb24aa7d857c95d6ba337e23b779616084ecac41fdd3;
+restored e3a656735332cf0ba2e5b5943abf26dbc317df81e3bb288d68c3851e9a27c53c;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
