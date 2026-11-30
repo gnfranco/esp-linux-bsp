@@ -76,7 +76,7 @@ struct s31_prepared_bench {
     struct s31_prepared_session session;
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_vendor,worker_bias_bit1_attempted, runtime_bbpll_m0;
-    bool worker_rf_pwr, worker_rf_status_active;
+    bool worker_rf_pwr, worker_rf_status_active, bbpll_route_attempted;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
@@ -125,8 +125,26 @@ enum rf_fault {
     RF_BIAS_LATCH, RF_INVERSE, RF_TIMING, RF_HP_POWER, RF_PERI, RF_PAUSE_DRIFT,
     RF_STATUS_TRANSITION, RF_STATUS_STICKY, RF_STATUS_OTHER,
     RF_STATUS_EARLY, RF_TIMING_OFF, RF_TIMING_OFF_OTHER,
-    RF_TIMING_DELAYED, RF_TIMING_STUCK, RF_TIMING_LOST_GRANT, RF_FAULT_COUNT
+    RF_TIMING_DELAYED, RF_TIMING_STUCK, RF_TIMING_LOST_GRANT, RF_FINAL_CASES
 };
+enum final_fault {
+    FINAL_CHANGED, FINAL_STABLE_OTHER, FINAL_UNEXPECTED, FINAL_MASTER_MISMATCH,
+    FINAL_SHORT_LEASE, FINAL_FIXED_CASES
+};
+enum final_boundary_fault {
+    FINAL_GRANT, FINAL_EXPIRY, FINAL_POWER, FINAL_CLOCK0, FINAL_CLOCK1,
+    FINAL_CLOCK2, FINAL_CLOCK3, FINAL_OTHER_LATCH, FINAL_TIMING, FINAL_WRITE, FINAL_BOUNDARY_FAULTS
+};
+enum final_command_fault { FINAL_BUSY, FINAL_WR, FINAL_RESERVED, FINAL_STATUS, FINAL_DATA };
+enum {
+    FINAL_OPS=11, FINAL_COMMANDS=4,
+    FINAL_COMMAND_CASES=FINAL_FIXED_CASES+FINAL_BOUNDARY_FAULTS*FINAL_OPS,
+    RF_FAULT_COUNT=RF_FINAL_CASES+FINAL_COMMAND_CASES+5*FINAL_COMMANDS
+};
+static const unsigned final_command_steps[]={2,3,7,8};
+static unsigned final_case, final_step;
+static u32 final_initial;
+static u32 final_result;
 static enum rf_fault rf_fault;
 static unsigned rf_stores, rf_reads, rf_off_wait;
 static bool rf_dwelled, rf_selector_restored;
@@ -223,6 +241,58 @@ static void writel(u32 value,void *addr)
             ++writes;
             return;
         }
+    }
+    if (p.worker_rf_pwr && model_vendor && ana_commands==24) {
+        static const u32 values[]={0x2d,0xff7d,0x0866,0x0866,0x2d,0x204,
+                                   0xff7d,0x0866,0x0866,0x2d,4};
+        static const unsigned offsets[]={S31_ANA_CONF1,S31_ANA_CONF1,4,4,
+            S31_ANA_CONF1,S31_ANA_CONF2,S31_ANA_CONF1,0,0,S31_ANA_CONF1,S31_ANA_CONF2};
+        unsigned step=final_step++;
+        assert(step<ARRAY_SIZE(values) && value==values[step] && addr==ana+offsets[step]/4);
+        assert(!pmu[0x184/4] && slave_writes==4 && slave[0]==0x77 && slave[1]==0x77);
+        assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
+        assert(p.bbpll_route_attempted==(step>=5));
+        assert(p.held_ana[S31_ANA_OBS_CTRL0]==final_initial && p.bbpll_compare_latch[0]==final_initial);
+        assert(p.held_ana[S31_ANA_OBS_CTRL1]==final_initial && p.bbpll_compare_latch[1]==final_initial);
+        if (offsets[step]==S31_ANA_CONF2)
+            assert(ana[S31_ANA_CONF1/4]==0x2d);
+        if (value==0x0866) {
+            assert(ana[S31_ANA_CONF1/4]==0xff7d);
+            assert(ana[S31_ANA_CONF2/4]==(step<5?4u:0x204u));
+            *(u32 *)addr=final_result;
+            if (final_case==FINAL_MASTER_MISMATCH && step>=7)
+                *(u32 *)addr=0x00c20866;
+        } else {
+            *(u32 *)addr=value;
+            if (offsets[step]==S31_ANA_CONF1)
+                ana[0x0c/4]=value==0x2d?0x06000000:0x07000000;
+        }
+        if (final_case>=FINAL_FIXED_CASES && final_case<FINAL_COMMAND_CASES &&
+            (final_case-FINAL_FIXED_CASES)%FINAL_OPS==step) {
+            unsigned fault=(final_case-FINAL_FIXED_CASES)/FINAL_OPS;
+            switch (fault) {
+            case FINAL_GRANT: grant_lost=true; break;
+            case FINAL_EXPIRY: now=r.deadline_ms; break;
+            case FINAL_POWER: pmu[0x184/4]=1; break;
+            case FINAL_CLOCK0: case FINAL_CLOCK1: case FINAL_CLOCK2: case FINAL_CLOCK3:
+                pmu[0x1c8/4+fault-FINAL_CLOCK0]^=1;
+                break;
+            case FINAL_OTHER_LATCH: ana[step<5?0:1]^=BIT(16); break;
+            case FINAL_TIMING: ana[0x0c/4]^=BIT(25); break;
+            case FINAL_WRITE: *(u32 *)addr^=BIT(0); break;
+            default: assert(0);
+            }
+        }
+        if (final_case>=FINAL_COMMAND_CASES && final_case<RF_FAULT_COUNT-RF_FINAL_CASES) {
+            unsigned fault=final_case-FINAL_COMMAND_CASES;
+            if (step==final_command_steps[fault%FINAL_COMMANDS]) {
+                static const u32 flips[]={ [FINAL_BUSY]=S31_ANA_BUSY, [FINAL_WR]=S31_ANA_WR,
+                    [FINAL_RESERVED]=BIT(26), [FINAL_STATUS]=BIT(20), [FINAL_DATA]=BIT(16) };
+                *(u32 *)addr^=flips[fault/FINAL_COMMANDS];
+            }
+        }
+        ++writes;
+        return;
     }
     if(model_ana && (addr==ana+S31_ANA_CONF1/4 || addr==ana+1)) {
         static const u32 read_sequence[]={0xffbd,0x006a,0x006a,0x016a,0x016a,
@@ -375,7 +445,10 @@ static void reset(void)
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
     model_vendor=p.worker_rf_pwr=p.worker_rf_status_active=rf_dwelled=rf_selector_restored=false;
     rf_fault=RF_OK;
-    rf_stores=rf_reads=rf_off_wait=0;
+    rf_stores=rf_reads=rf_off_wait=final_step=0;
+    final_case=UINT32_MAX/2;
+    final_initial=final_result=0x00c10866;
+    p.bbpll_route_attempted=false;
     pmu[0x184/4]=0;
     pmu[0x1c8/4]=0x91580002;
     pmu[0x1cc/4]=pmu[0x1d0/4]=U32_MAX;
@@ -860,7 +933,24 @@ int main(void)
             assert(!call(S31_PHY_WORKER_BIAS_READ,NULL) && w.bias_read_seen);
             model_vendor=model_trial=true;
             ana_writes=ana_commands=0;
-            rf_fault=n;
+            rf_fault=n<RF_FINAL_CASES?n:RF_OK;
+            if (n>=RF_FINAL_CASES)
+                final_case=n-RF_FINAL_CASES;
+            if (final_case==FINAL_CHANGED)
+                final_result=0x00c20866;
+            if (final_case==FINAL_UNEXPECTED)
+                final_result=0x00c30866;
+            if (final_case==FINAL_STABLE_OTHER) {
+                final_result=0x00c30866;
+                final_initial=final_result;
+                p.held_ana[S31_ANA_OBS_CTRL0]=p.held_ana[S31_ANA_OBS_CTRL1]=final_result;
+                p.bbpll_compare_latch[0]=p.bbpll_compare_latch[1]=final_result;
+                ana[0]=ana[1]=final_result;
+            }
+            if (final_case==FINAL_SHORT_LEASE)
+                now=r.deadline_ms-360;
+            u32 held_before[S31_ANA_OBS_COUNT];
+            memcpy(held_before,p.held_ana,sizeof(held_before));
             switch (rf_fault) {
             case RF_BASELINE: pmu[0x184/4]=1; break;
             case RF_NO_BB_I2C: pmu[0x1c8/4]^=BIT(28); break;
@@ -870,7 +960,24 @@ int main(void)
             default: break;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
-            if (rf_fault==RF_BASELINE || rf_fault==RF_NO_BB_I2C) {
+            if (final_case==FINAL_SHORT_LEASE) {
+                assert(rc==-ESTALE && !ana_writes && !rf_stores && !final_step);
+            } else if (n>=RF_FINAL_CASES && final_case>=FINAL_UNEXPECTED) {
+                unsigned stopped=final_case==FINAL_UNEXPECTED?3:
+                    final_case==FINAL_MASTER_MISMATCH?8:
+                    final_case<FINAL_COMMAND_CASES?(final_case-FINAL_FIXED_CASES)%FINAL_OPS+1:
+                    final_command_steps[(final_case-FINAL_COMMAND_CASES)%FINAL_COMMANDS]+1;
+                assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
+                assert(final_step==stopped && p.bbpll_route_attempted==(stopped>=6));
+                assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
+                assert(!memcmp(p.held_ana,held_before,sizeof(held_before)));
+                assert(p.bbpll_compare_latch[0]==held_before[S31_ANA_OBS_CTRL0]);
+                assert(p.bbpll_compare_latch[1]==held_before[S31_ANA_OBS_CTRL1]);
+                unsigned stopped_writes=writes;
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped_writes);
+            } else if (rf_fault==RF_BASELINE || rf_fault==RF_NO_BB_I2C) {
                 assert(rc==-EOPNOTSUPP && !s31_icg_bench_fault);
                 assert(!ana_writes && !rf_stores && !p.worker_bias_m0_store_pending);
             } else if (rf_fault==RF_HP_POWER || rf_fault==RF_PERI) {
@@ -880,11 +987,14 @@ int main(void)
                 assert(rc==(rf_fault==RF_BAD_SDM ? -ENODATA : S31_PHY_WORKER_RF_PWR_READY));
                 assert(w.bias_vendor_seen && !s31_icg_bench_fault && rf_dwelled);
                 assert(rf_stores==2 && rf_reads==2 && rf_selector_restored);
-                assert(!pmu[0x184/4] && ana_commands==25 && slave_writes==4);
+                assert(!pmu[0x184/4] && ana_commands==24 && final_step==FINAL_OPS && slave_writes==4);
                 assert(!p.worker_rf_status_active && ana[0x18/4]==0x2100e408);
                 assert(slave[0]==0x77 && slave[1]==0x77);
                 assert(!p.worker_bias_m0_store_pending && !p.worker_bias_bit1_attempted);
-                assert(!memcmp(p.held_ana,reference,sizeof(reference)));
+                assert(!p.bbpll_route_attempted);
+                assert(p.bbpll_compare_latch[0]==final_result && p.bbpll_compare_latch[1]==final_result);
+                held_before[S31_ANA_OBS_CTRL0]=held_before[S31_ANA_OBS_CTRL1]=final_result;
+                assert(!memcmp(p.held_ana,held_before,sizeof(held_before)));
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EALREADY);
             } else {
                 assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
@@ -1233,7 +1343,7 @@ int main(void)
     puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
-    puts("S31_WORKER_RF_PWR_MODEL_PASS 26 cases, exact command order, no WT/peri writes");
+    printf("S31_WORKER_RF_PWR_MODEL_PASS %u cases, exact dual-master evidence and restore boundaries\n", RF_FAULT_COUNT);
     puts("S31_WORKER_BIAS_VENDOR_MODEL_PASS 25 commands, grant loss at every command, wrong readback, profile gating and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 

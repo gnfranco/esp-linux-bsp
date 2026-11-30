@@ -935,3 +935,33 @@ UART 81b23244bc48557022fcf0c7a5feb020c26ca0d0ebdc267d37f304d2d5b0ef9b;
 owner 117c780bcdfec8c197afbb24aa7d857c95d6ba337e23b779616084ecac41fdd3;
 restored e3a656735332cf0ba2e5b5943abf26dbc317df81e3bb288d68c3851e9a27c53c;
 restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+
+## RF-only final BBPLL qualification
+
+After RF off settles and both BIAS inverses are verified, read
+BBPLL register 8 twice on master1 and twice on master0 using the
+qualified selector and route sequence. All four full result words
+must equal the valid initial word or match the observed transition
+from 00c10866 to 00c20866. The SDK's esp32s31 regi2c_bbpll.h
+documents underflow (bit 4), overflow (bit 5), CAL_END (bit 6),
+and LOCK (bit 7). Bits 3:0 are undocumented in that header.
+
+Check live grant and lease, FE/BB, both analog command latches,
+RF_PWC=0 and all four captured PMU clock words around the final
+operations. TIMING1 must return to 06000000 at selector 2d.
+While BBPLL is selected, the qualified RO bit 24 can also be set.
+Restore selector 2d before restoring route 4. Publish both held
+latches and clear pending state only after the final restore is
+verified. The RF profile reserves 100 ms of additional lease time
+for this check. The physical RF dwell and guard ABI are unchanged.
+The final evidence line begins with "modem-worker rf-final-bbpll".
+This change is qualified by the offline model only.
+
+Linux candidate b955399b0aa76beca780a1671188fe2e89d6206a.
+Codex exit 0. Sandbox LSan ptrace limitation; independently repeated
+normal and ASan/UBSan tests outside sandbox: 161 RF cases PASS.
+Initial BBPLL comparator regression PASS. Strict checkpatch 0/0/0.
+Kernel compiled using existing Kbuild, 4269772 bytes SHA256
+92f4594f378da0b4e8a1f99b10851412b13af557c72266cd4ac313cf0bbae9ed.
+Unchanged DTB and guard. Delta transport prepared, 835 lines.
+Disk 3.1 GiB available. Physical qualification still pending.
