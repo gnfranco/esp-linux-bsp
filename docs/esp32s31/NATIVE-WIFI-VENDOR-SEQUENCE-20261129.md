@@ -630,3 +630,30 @@ Next prioritize the actual vendor calibration path: compare existing
 guarded phy_rf_init prefix and official successful reference; determine
 remaining entry/callback/resource prerequisites, then execute bounded
 vendor sequence rather than repeat qualified BIAS tests.
+
+## Actual vendor BIAS call-path candidate
+
+Linux dcbae1a43515a90baf6c5fa63fde49901e8e9118.
+After physical reg1 transition PASS, no further idempotent or isolated
+reg1 repeats in this profile. Separate default-off esp,phy-bias-vnd
+allows BIAS_READ then fixed no-arg BIAS_VENDOR only. Fresh 77/77 baseline,
+reg0 AF then reg1 7F (the actual vendor function arguments), double
+independent reads of both after each store, reverse restoration to
+77/77, exact final BBPLL latch and selector. 25 commands, 4 slave
+stores, grant/deadline/clock and shared-resource checks. Both uncertainty
+flags retained on failure, no replay. Full original ROM calibration
+is not executed: first FE/BB prefix and mode-only BBPLL selection
+are substituted by already qualified kernel operations. Actual linked
+phy_rf_init and phy_bias_reg_set CPU control flow stages first vendor
+ROM write arguments, batches verified pair and inverse at second call,
+resumes to first protected PMU load at 0x20704184 (next real routine).
+No PMU write or RF; not vendor timing or production calibration.
+Codex exit 124 after 300s, implementation complete; independent normal
+and ASan/UBSan worker and BBPLL regression PASS (grant loss at each
+of 25 vendor commands, wrong readback, profile gating and quarantine).
+Strict checkpatch 0 errors/warnings/checks. Guard link and exact
+disassembly checks PASS, 122 ROM assignments, RF_EXECUTION_ALLOWED=false.
+Kernel 4265676 bytes SHA256 74f99f4b771ea630fe93bab25629906e17064186421599b8d259c72baa335391.
+DTB 12271 bytes SHA256 14000f691f64902583a5f77d145649e118df601158a4493c4fa734bb70bc5e13.
+Guard gzip SHA256 13e75d7417371619785eb19cd21c8bb46507ae9f1fb021a1500dd404b401cd35.
+Physical gate not yet tested. Reused Kbuild, 3.3 GiB available.

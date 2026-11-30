@@ -19,6 +19,9 @@ if len(sys.argv) in (3,4):
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
         mode=sys.argv[3]
+        if mode=="bias-vendor":
+            worker_flags.append("-DS31_WORKER_BIAS_VENDOR")
+            mode="bias-read"
         if mode=="bias-control":
             worker_flags.append("-DS31_WORKER_BIAS_CTRL")
             mode="bias-test"
@@ -127,6 +130,52 @@ if "-DS31_WORKER_FREQ" in worker_flags:
             if not re.search(rf"(?m)^\s*{int(m[1],16)+0xa:x}:\s+[0-9a-f]+\s+jalr\s+.*<phy_open_fe_bb_clk>",rd):
                 raise ValueError("RF init ROM boundary")
             (out/"rf-init.dis").write_text(rd)
+if "-DS31_WORKER_BIAS_VENDOR" in worker_flags:
+    def entry(name):
+        match=re.search(rf"(?m)^([0-9a-f]+) [0-9a-f]+ T {name}$",symbols)
+        if not match:
+            raise ValueError("vendor boundary symbol "+name)
+        return int(match[1],16)
+
+    def expect(name, listing, checks):
+        address=entry(name)
+        for offset, pattern in checks:
+            if not re.search(rf"(?m)^\s*{address+offset:x}:\s+{pattern}",listing):
+                raise ValueError(f"vendor boundary {name}+{offset:#x}")
+
+    bias_dis=run("objdump","-d","--disassemble=phy_bias_reg_set",out/"guard-rv32")
+    pmu_dis=run("objdump","-d","--disassemble=phy_open_i2c_xpd_new",out/"guard-rv32")
+    expect("phy_rf_init",rd,(
+        (0xa,r"[0-9a-f]{8}\s+jalr\s+.*# 2f80131c <phy_open_fe_bb_clk>"),
+        (0xe,r"4505\s+li\s+a0,1$"),
+        (0x14,r"[0-9a-f]{8}\s+jalr\s+.*# 2f801420 <phy_bbpll_cal>"),
+        (0x18,r"4505\s+li\s+a0,1$"),
+        (0x1e,rf"[0-9a-f]{{8}}\s+jalr\s+.*# {entry('phy_bias_reg_set'):x} <phy_bias_reg_set>"),
+        (0x22,r"4505\s+li\s+a0,1$"),
+        (0x28,rf"[0-9a-f]{{8}}\s+jalr\s+.*# {entry('phy_open_i2c_xpd_new'):x} <phy_open_i2c_xpd_new>"),
+    ))
+    expect("phy_bias_reg_set",bias_dis,(
+        (0x2,r"0af00693\s+li\s+a3,175$"),
+        (0x6,r"4601\s+li\s+a2,0$"),
+        (0x8,r"4585\s+li\s+a1,1$"),
+        (0xa,r"06a00513\s+li\s+a0,106$"),
+        (0x14,r"[0-9a-f]{8}\s+jalr\s+.*# 2f8012f4 <phy_i2c_writeReg>"),
+        (0x18,r"40b2\s+lw\s+ra,12\(sp\)$"),
+        (0x1a,r"07f00693\s+li\s+a3,127$"),
+        (0x1e,r"4605\s+li\s+a2,1$"),
+        (0x20,r"4585\s+li\s+a1,1$"),
+        (0x22,r"06a00513\s+li\s+a0,106$"),
+        (0x2c,r"[0-9a-f]{8}\s+jr\s+.*# 2f8012f4 <phy_i2c_writeReg>"),
+    ))
+    expect("phy_open_i2c_xpd_new",pmu_dis,(
+        (0,r"1141\s+addi\s+sp,sp,-16$"),
+        (2,r"c606\s+sw\s+ra,12\(sp\)$"),
+        (4,r"c51d\s+beqz\s+a0,"),
+        (6,r"207047b7\s+lui\s+a5,0x20704$"),
+        (0xa,r"1847a703\s+lw\s+a4,388\(a5\) # 20704184 "),
+    ))
+    (out/"bias-entry.dis").write_text(bias_dis)
+    (out/"pmu-entry.dis").write_text(pmu_dis)
 if "single-float ABI" not in run("readelf","-h",out/"guard-rv32"): raise ValueError("ABI")
 # Ensure every ELF load is ordinary private user memory, not a radio or ROM mapping.
 loads=[line.split() for line in run("readelf","-lW",out/"guard-rv32").splitlines()

@@ -72,6 +72,11 @@ static volatile sig_atomic_t xtal_stage;
 extern void phy_rf_init(void);
 static volatile sig_atomic_t rf_stage;
 static volatile uint32_t rf_word;
+#ifdef S31_WORKER_BIAS_VENDOR
+extern void phy_bias_reg_set(int);
+extern void phy_open_i2c_xpd_new(int);
+static volatile sig_atomic_t vendor_reg0_staged;
+#endif
 #endif
 #endif
 #endif
@@ -317,6 +322,12 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 _exit(95);
             static const char bias[]="S31_BIAS_READ_PASS\n";
             (void)write(STDOUT_FILENO,bias,sizeof(bias)-1);
+#ifdef S31_WORKER_BIAS_VENDOR
+            /* Substitute only the qualified FE/BB clock prefix. */
+            rf_stage=3;
+            uc->uc_mcontext.__gregs[0]=uc->uc_mcontext.__gregs[1];
+            return;
+#endif
 #ifdef S31_WORKER_BIAS_TEST
             if(worker_command(S31_PHY_WORKER_BIAS_TEST,NULL) ||
                worker_command(S31_PHY_WORKER_BIAS_TEST,NULL)!=-EALREADY)
@@ -344,10 +355,63 @@ static void fault(int sig, siginfo_t *si, void *ctx)
         }
 #endif
 #endif
+#ifdef S31_WORKER_BIAS_VENDOR
+        _exit(99);
+#else
         static const char marker[]="S31_REAL_ENTRY_RF_PREFIX_PASS\n";
         (void)write(STDOUT_FILENO,marker,sizeof(marker)-1);
         _exit(77);
+#endif
     }
+#ifdef S31_WORKER_BIAS_VENDOR
+    uintptr_t ra=uc->uc_mcontext.__gregs[1];
+    unsigned long a0=uc->uc_mcontext.__gregs[10];
+    if(armed && sig==SIGILL && si->si_code==ILL_ILLOPC &&
+       (uintptr_t)si->si_addr==pc) {
+        if(rf_stage==3 && pc==0x2f801420 && ra==(uintptr_t)phy_rf_init+0x18 && a0==1) {
+            /* This ROM call selects the mode already required by CLOCK_PAIR. */
+            rf_stage=4;
+            uc->uc_mcontext.__gregs[0]=ra;
+            return;
+        }
+        if(pc==0x2f8012f4 && a0==0x6a && uc->uc_mcontext.__gregs[11]==1) {
+            unsigned long reg=uc->uc_mcontext.__gregs[12];
+            unsigned long value=uc->uc_mcontext.__gregs[13];
+            if(rf_stage==4 && ra==(uintptr_t)phy_bias_reg_set+0x18 &&
+               reg==0 && value==0xaf) {
+                /* Stage the validated reg0 command without issuing a store. */
+                vendor_reg0_staged=(value<<16)|(reg<<8)|a0;
+                rf_stage=5;
+                uc->uc_mcontext.__gregs[0]=ra;
+                return;
+            }
+            if(rf_stage==5 && ra==(uintptr_t)phy_rf_init+0x22 &&
+               vendor_reg0_staged==0x00af006a && reg==1 && value==0x7f) {
+                /*
+                 * Batch both fixed stores with independent verification and
+                 * inverse stores. Vendor timing and production calibration
+                 * are outside this gate.
+                 */
+                if(worker_command(S31_PHY_WORKER_BIAS_VENDOR,NULL))
+                    _exit(100);
+                rf_stage=6;
+                static const char passed[]="S31_BIAS_VENDOR_PASS\n";
+                (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
+                uc->uc_mcontext.__gregs[0]=ra;
+                return;
+            }
+        }
+    }
+    if(armed && rf_stage==6 && sig==SIGSEGV && si->si_code==SEGV_ACCERR &&
+       pc==(uintptr_t)phy_open_i2c_xpd_new+0xa &&
+       (uintptr_t)si->si_addr==0x20704184 &&
+       ra==(uintptr_t)phy_rf_init+0x2c && a0==1) {
+        static const char passed[]="S31_REAL_ENTRY_VENDOR_BIAS_NEXT_PMU_PASS\n"
+                                   "S31_REAL_ENTRY_RF_PREFIX_PASS\n";
+        (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
+        _exit(77);
+    }
+#endif
 #endif
 #endif
 #endif
@@ -395,6 +459,9 @@ static int child(unsigned cpu)
     if(!map(0x2010f000,PROT_NONE)) return 21;
 #endif
 #endif
+#endif
+#ifdef S31_WORKER_BIAS_VENDOR
+    if(!map(0x20704000,PROT_NONE)) return 24;
 #endif
     memcpy(e+0x1f8,entries,sizeof(entries));
     memcpy(b+0xa82,bodies,sizeof(bodies));
