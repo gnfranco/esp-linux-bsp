@@ -986,3 +986,49 @@ UART e81cf75ec4da959110d796f39593f6575ba589a2ddcf1de9833ba033198d9eb9;
 owner 6c1fefda865420375c4caaa107654f54a55504af69d6edce04f3154a51cea08b;
 restored 727b779e4a18ee0ca37824fe0318cafc5aa62f0416139437dc5ffbfda395dd23;
 restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+
+## RF final refusal diagnostics candidate
+
+Based on Linux b955399b0aa7 and BSP ba0d915. The RF-final worker
+records the failed stage and first failed check in the existing
+short-circuit order. Per-read diagnostics include the master, zero-based
+read index, command, expected latch before the store, reference result,
+last sampled latch, and ktime durations for precheck, busy polling, and
+postcheck. The sampled flag indicates whether the poll reached a latch
+read. The full BIAS resource check remains a composite predicate with
+its existing detailed error messages. The poll distinguishes live lease
+verification, individual PMU predicates, the session deadline, and the
+per-read deadline. Success timings are emitted after selector and route
+restoration have been verified. The diagnostic uses existing latch reads
+and adds no MMIO, stores, or replay. The existing word acceptance,
+deadline values and comparisons, and hardware store order are retained.
+
+The pinned ESP32-S31 SDK header
+`components/soc/esp32s31/include/soc/regi2c_bbpll.h` defines BBPLL reg8
+bits 7:4. A high nibble of 0xC means LOCK and CAL_END are set and
+overflow and underflow are clear. The S31 header leaves bits 3:0
+undocumented. The analogous ESP32-S3 CAL_CAP field supplies a
+hypothesis for those bits. S31 evidence is needed to establish their
+meaning. The diagnostic candidate retains the full-word checks,
+including the pinned 00c10866 to 00c20866 transition and agreement
+across all four final reads.
+
+After hardware evidence identifies the refusal, evaluate a separate
+gate for documented semantic health and independent command and
+session deadlines. Use the measured check and polling times to
+determine where each deadline should apply. Qualify any semantic or
+deadline change as a separate candidate.
+
+Offline verification passed all 161 RF cases and the initial BBPLL
+comparator regression in normal and ASan/UBSan runs. Leak detection
+was disabled for the sanitizer runs because the sandbox uses ptrace.
+Both diffs passed strict checkpatch with zero errors, warnings, or
+checks. Hardware qualification is pending.
+
+Linux diagnostic candidate 8e29832874b74ed2e234944fa624b4b82ccaa0ef.
+Codex exit 0. Independent normal and ASan/UBSan runs PASS (161 RF
+cases and BBPLL regression). Checkpatch 0/0/0. Existing Kbuild
+reused; kernel 4269772 bytes SHA256
+5f562182c0dc1fbc2e3efe08ef6ba4f99aeb69f3a416b31e414303e17c3b9bc0.
+DTB byte-identical to previous trial. Guard unchanged.
+Transport delta verified, 1067 lines. Physical trial pending.

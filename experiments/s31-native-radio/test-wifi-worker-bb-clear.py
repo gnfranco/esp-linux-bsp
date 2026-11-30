@@ -24,12 +24,14 @@ prefix=r"""
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #define __user
 #define __iomem
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef long long s64;
 #define U32_MAX UINT32_MAX
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define BIT(n) (1u<<(n))
@@ -43,8 +45,9 @@ typedef uint64_t u64;
 #define CAP_SYS_RAWIO 17
 #define SYSTEM_RUNNING 1
 #define S31_CAL_PREPARED 1
-#define dev_info(...) ((void)0)
-static void mock_dev_err(const char *fmt, ...) {(void)fmt;}
+static void mock_dev_info(const char *fmt, ...);
+static void mock_dev_err(const char *fmt, ...);
+#define dev_info(dev, ...) mock_dev_info(__VA_ARGS__)
 #define dev_err(dev, ...) mock_dev_err(__VA_ARGS__)
 static int system_state=SYSTEM_RUNNING;
 static int s31_icg_bench_lock;
@@ -143,6 +146,27 @@ enum {
 };
 static const unsigned final_command_steps[]={2,3,7,8};
 static unsigned final_case, final_step;
+static char final_diagnostic[256];
+static unsigned final_success_logs;
+
+static void mock_dev_info(const char *fmt, ...)
+{
+    if (!strncmp(fmt, "modem-worker rf-final-bbpll ", sizeof("modem-worker rf-final-bbpll ")-1)) {
+        assert(final_step==FINAL_OPS);
+        ++final_success_logs;
+    }
+}
+
+static void mock_dev_err(const char *fmt, ...)
+{
+    if (!strncmp(fmt, "modem-worker rf-final-bbpll ", sizeof("modem-worker rf-final-bbpll ")-1)) {
+        va_list args;
+        assert(!final_diagnostic[0]);
+        va_start(args,fmt);
+        vsnprintf(final_diagnostic,sizeof(final_diagnostic),fmt,args);
+        va_end(args);
+    }
+}
 static u32 final_initial;
 static u32 final_result;
 static enum rf_fault rf_fault;
@@ -156,6 +180,7 @@ static u64 now, now_us;
 typedef u64 ktime_t;
 static ktime_t ktime_get(void){return now_us;}
 static ktime_t ktime_add_us(ktime_t t,u64 us){return t+us;}
+static s64 ktime_us_delta(ktime_t later,ktime_t earlier){return (s64)later-(s64)earlier;}
 static int ktime_compare(ktime_t a,ktime_t b){return (a>b)-(a<b);}
 static bool capable(int cap) {return cap==CAP_SYS_RAWIO && privileged;}
 static struct pid *task_tgid(struct pid *task) {return task;}
@@ -445,7 +470,8 @@ static void reset(void)
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
     model_vendor=p.worker_rf_pwr=p.worker_rf_status_active=rf_dwelled=rf_selector_restored=false;
     rf_fault=RF_OK;
-    rf_stores=rf_reads=rf_off_wait=final_step=0;
+    rf_stores=rf_reads=rf_off_wait=final_step=final_success_logs=0;
+    final_diagnostic[0]='\0';
     final_case=UINT32_MAX/2;
     final_initial=final_result=0x00c10866;
     p.bbpll_route_attempted=false;
@@ -968,6 +994,37 @@ int main(void)
                     final_case<FINAL_COMMAND_CASES?(final_case-FINAL_FIXED_CASES)%FINAL_OPS+1:
                     final_command_steps[(final_case-FINAL_COMMAND_CASES)%FINAL_COMMANDS]+1;
                 assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
+                assert(!final_success_logs && strstr(final_diagnostic,"failed="));
+                if (final_case==FINAL_UNEXPECTED)
+                    assert(strstr(final_diagnostic,"stage=result failed=initial-transition"));
+                if (final_case==FINAL_MASTER_MISMATCH)
+                    assert(strstr(final_diagnostic,"stage=result failed=read-agreement"));
+                for (unsigned cmd=0;cmd<FINAL_COMMANDS;cmd++) {
+                    if (stopped!=final_command_steps[cmd]+1)
+                        continue;
+                    unsigned offset=final_case-FINAL_FIXED_CASES;
+                    if (final_case>=FINAL_FIXED_CASES && final_case<FINAL_COMMAND_CASES) {
+                        unsigned fault=offset/FINAL_OPS;
+                        if (fault==FINAL_GRANT) {
+                            assert(strstr(final_diagnostic,"stage=busy-poll failed=live-lease"));
+                            assert(strstr(final_diagnostic,"sampled=0"));
+                        }
+                        if (fault==FINAL_EXPIRY)
+                            assert(strstr(final_diagnostic,"stage=busy-poll failed=session-deadline"));
+                        if (fault==FINAL_POWER)
+                            assert(strstr(final_diagnostic,"stage=busy-poll failed=rf-power"));
+                    }
+                    if (final_case>=FINAL_COMMAND_CASES) {
+                        unsigned fault=(final_case-FINAL_COMMAND_CASES)/FINAL_COMMANDS;
+                        if (fault==FINAL_BUSY) {
+                            assert(strstr(final_diagnostic,"stage=busy-poll failed=read-deadline"));
+                            assert(strstr(final_diagnostic,"sampled=1"));
+                            assert(strstr(final_diagnostic,"pre/poll/post_us=0/10000/0"));
+                        }
+                        if (fault==FINAL_WR || fault==FINAL_RESERVED)
+                            assert(strstr(final_diagnostic,"stage=postcheck failed=command-echo"));
+                    }
+                }
                 assert(final_step==stopped && p.bbpll_route_attempted==(stopped>=6));
                 assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
                 assert(!memcmp(p.held_ana,held_before,sizeof(held_before)));
@@ -989,6 +1046,7 @@ int main(void)
                 assert(rf_stores==2 && rf_reads==2 && rf_selector_restored);
                 assert(!pmu[0x184/4] && ana_commands==24 && final_step==FINAL_OPS && slave_writes==4);
                 assert(!p.worker_rf_status_active && ana[0x18/4]==0x2100e408);
+                assert(final_success_logs==5 && !final_diagnostic[0]);
                 assert(slave[0]==0x77 && slave[1]==0x77);
                 assert(!p.worker_bias_m0_store_pending && !p.worker_bias_bit1_attempted);
                 assert(!p.bbpll_route_attempted);
