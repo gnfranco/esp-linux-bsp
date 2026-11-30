@@ -1108,3 +1108,37 @@ d60fdc0c5f64afacd2218f6feaaa23c1a67cc2425bcaf98f14bedcce2d68f71e.
 DTB and guard unchanged. Delta transport prepared, 704 lines.
 Physical qualification pending. 150 ms final window is an
 experimental engineering budget, not a measured hardware limit.
+
+## Physical RF functional final qualification — PASS on both harts
+
+Linux 666bdff60e3e, BSP be5b1dd. Whole 16 MiB original and
+candidate digest PASS. Core0 initial dual BBPLL 00c10866, both
+final masters 00c20866; core1 initial/final both 00c20866.
+Both BIAS baselines 77/77, SDM ready 005b0063, RF_PWC restored
+00000000, clock state 91580002/ffffffff/ffffffff/ffff0000.
+Eight fresh final BBPLL reads passed documented functional health,
+exact echo and individual latch chain. Master/read order 1/0,1/1,
+0/0,0/1 on each hart; all eight actual words 00c20866.
+Core0 pre/poll/post microseconds:
+7988/350/8324, 8233/260/6787, 5851/258/6203, 5855/591/5878.
+Core1: 6013/257/5747, 6142/257/5873, 6019/257/5756,
+6027/257/5748. Polling phase includes resource checks, not pure
+REGI2C hardware latency. Split deadlines resolved prior refusal.
+Final route 4, selector 2d. Three runtime cycles PASS, dwell
+1125/1127/1018 ms, cumulative SAR checks 13658/27249/27785.
+Handoff restored exactly. Real entry guard reached next vendor PMU
+boundary twice; original unmediated vendor routine remains guarded.
+No full calibration, scan, RFPLL or RF TX/RX qualification claimed.
+No independent physical healthy-nibble variation across final reads
+observed; model covers variation. PREPARED_OWNER_BENCH_RC=0.
+Original whole 16MiB flash rollback digest PASS, SMP0-1, CramFS,
+Ethernet, USB HS 480 Mbps and UART_FREE PASS; FINAL_STATUS=0.
+Private Orion s31-runtime-worker-rf-final-functional-20261130:
+session 349b00af572b41f36bb11254971c3ad4664357c21d4653435b97040edfa86190;
+UART 0cfca1f07f32f7ad10535362ca2534b2c224248af46d66052ee2081147d7130b;
+owner 93fb31631a71502ca84285d15874b8fb8b21c3e5f5b19d847a33c1d4387dd0a8;
+restored 461f7347ff801b81a0cf0e2b62f0335a2d4e02492b1d2d238e032114eeafc9cf;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+Next: map exact vendor continuation beyond power/SDM boundary,
+qualify retained power context and subsequent RFPLL setup without
+replaying the reversible trial as production calibration.
