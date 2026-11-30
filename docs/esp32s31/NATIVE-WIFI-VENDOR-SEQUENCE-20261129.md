@@ -1142,3 +1142,46 @@ restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
 Next: map exact vendor continuation beyond power/SDM boundary,
 qualify retained power context and subsequent RFPLL setup without
 replaying the reversible trial as production calibration.
+
+## Physical reference: SDM through RFPLL charge-pump calibration
+
+Official SDK 08e0d30a74ad0bfd5a34933142b80f45619ee410, ECO0.
+Standalone Wi-Fi init/start/stop/deinit succeeded with 13 instrumented
+direct calls in phy_rf_init, in verified linked ELF order. Wrappers
+record before/after PMU and known gated analog-controller registers
+with no added analog writes or slave operations. RV32 integer ABI
+argument/result registers preserved; linker archive extraction
+required explicit -u for the first wrapper. Initial link failed,
+corrected rebuild passed. All 13 actual return addresses matched.
+RF_PWC upper 16 bits remained ffff at every sampled boundary.
+CONF2 remained 0003fa04 (vendor routing, not Linux routing).
+See experiments/s31-native-radio/vendor-phy-oracle-rfpll/reference-stages.txt.
+Times include observation overhead; these are sampled intervals,
+not hard timing limits. In order, microseconds:
+PBUS clear 17, REGI2C clock select 9, BBPLL setup 22, ADC rate 19,
+I2C master init 9, PWDET 11, FE 12, temperature init 60,
+TX power background 10, RC set 38, filter DCAP 95, I2C init1 134,
+RFPLL charge-pump calibration 93. The local phy_rc_cal_init and
+intervening RFPLL reg15 read remain in the real sequence, but were
+not individually wrapped. RFPLL last controller latch 00730f62
+is an observed latch, not independent evidence of RFPLL lock.
+The official API completed mode 2 result 0. No scan/association;
+calibration may emit RF. Reference does not establish Linux RFPLL
+readiness or semantics of undocumented status values.
+Linux's previously qualified reversible RF probe turns RF off
+and restores BIAS before returning; the official continuation
+keeps RF powered. The next Linux candidate must extend the same
+owned powered context, preserve SAR/PSRAM/MPLL and SMP invariants,
+and use functional health and bounded transactions rather than
+exact analog-state identity. Do not copy vendor global route
+0003fa04 or whole-register configuration blindly.
+Original full-flash digest and restored Linux SMP0-1, Ethernet,
+USB HS and UART free passed. FINAL_STATUS=0.
+Private Orion s31-phy-oracle-rfpll-20261130:
+ELF 7be25054bd58e3b0ded1375c33148cf4e510a8ac93eeffa355ece03d1ee54203;
+app 297e566712947333684b840d6daa904acb7e29453d8a314144ec9fc6a7ec9108;
+session 4c17f26fff02f20f9591b649d7016cc45d086194ba3cc6fd08404f3418f1f35c;
+UART b278ff290054d6eac88a6859063ba55c21cb97857ea7c84932bb3e76a0328516;
+oracle 570fe09256c16bd75679abe64bdad06d83604324af2e0859cf80fd003877ed18;
+restored 320a770f081bca897abca1d1839103121e8adbf58d76af209035ba0ba06d6afd;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.

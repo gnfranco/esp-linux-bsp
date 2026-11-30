@@ -1,0 +1,13 @@
+S31_DIRECT_RF_STAGE phy_pbus_clear_reg elapsed_us=17 latch=005b0063/005b0063 cfg=00ffffef/00ffffef route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_i2c_clk_sel elapsed_us=9 latch=005b0063/005b0063 cfg=00ffffef/00ffffef route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_i2c_bbpll_set elapsed_us=22 latch=005b0063/005b0063 cfg=00ffffef/00ffff7f route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_adc_rate_set elapsed_us=19 latch=005b0063/005b0063 cfg=00ffff7f/00ffff7f route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_i2cmst_reg_init elapsed_us=9 latch=005b0063/005b0063 cfg=00ffff7f/00ffff7f route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_pwdet_reg_init elapsed_us=11 latch=005b0063/005b0063 cfg=00ffff7f/00ffff7f route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_fe_reg_init elapsed_us=12 latch=005b0063/005b0063 cfg=00ffff7f/00ffff7f route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_tsens_read_init elapsed_us=60 latch=005b0063/005b0063 cfg=00ffff7f/00fff7ff route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_tx_pwctrl_bg_init elapsed_us=10 latch=005b0063/005b0063 cfg=00fff7ff/00fff7ff route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_i2c_rc_cal_set elapsed_us=38 latch=005b0063/0126136b cfg=00fff7ff/00fffff7 route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_filter_dcap_set elapsed_us=95 latch=0126136b/01090f67 cfg=00fffff7/00fffff7 route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_i2c_init1 elapsed_us=134 latch=00300f62/010a1967 cfg=00ffffdf/00ffffdf route=0003fa04/0003fa04
+S31_DIRECT_RF_STAGE phy_rfpll_chgp_cal elapsed_us=93 latch=010a1967/00730f62 cfg=00ffffdf/00ffffdf route=0003fa04/0003fa04
