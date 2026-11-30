@@ -875,3 +875,38 @@ BBPLL regression PASS. Strict checkpatch 0/0/0. Kernel 4269772 bytes
 SHA256 9cc842f979b797b5a0ea04db89210ea64c341c700232958123f1d1523887a591.
 DTB and guard unchanged. Reused Kbuild, 3.3 GiB free.
 Physical qualification of this correction remains pending.
+
+## Physical repeat: SDM ready; off status transition is asynchronous
+
+Linux 46ffd0e50066, BSP b515c4e. Original/candidate whole flash
+digest PASS. Core0 again reached stage 7 with sdm=005b0063, confirming
+two independent matching reads while RF_PWC was enabled. Power-off
+verification again reached the analog sample comparison: TIMING1
+got 06000000 expected 07000000. Thus the initial off snapshot did
+not reliably capture the subsequent RO bit24 transition. The prior
+model changed the bit synchronously at the off store and missed this
+timing. No core1 test or final BIAS inverse. Owner pinned; no replay.
+Full flash rollback, restored SMP0-1, Ethernet, USB HS, UART_FREE PASS.
+FINAL_STATUS=1. Private Orion s31-runtime-worker-rf-power-timing-20261130:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 0a280eec58a31de896b5edf90cb10e0e1bc526630b3d317416e20acaf10400b6;
+owner 59060bb40e5049ec33b4b3a06760dd17f2e18e21be6749dc2eea23df0be72a63;
+restored 38f639943e4287b4da3e7482a242d78d88068474a17dc0a525a544c45c3cbe16.
+
+## RF power-off asynchronous settling candidate
+
+Linux f228e64f95997f0e62d50385a84d56ef5216562d.
+After checked RF_PWC zero, wait for two exact original TIMING1
+06000000 reads, accepting only prior observed 07000000 while waiting.
+Bounded by existing power window and lease, with grant, clock and
+power verification every iteration. No new stores or broader mask.
+Full resource verification and BIAS inverse remain required.
+Model corrected to represent normal off status returning to idle,
+and tested separately for delayed transition, permanently set bit,
+and grant loss while waiting. Normal and ASan/UBSan PASS, 26 RF
+cases; legacy BBPLL and BIAS regression PASS. Checkpatch 0/0/0.
+Kernel 4269772 bytes SHA256
+60433a3956978bb3ee2ef2d9b2b68463142d9eda76ed7258fcc455d4280a5845.
+DTB and guard unchanged, active Kbuild reused, 3.3 GiB available.
+Physical qualification pending. Core0 SDM readiness demonstrated
+twice on preceding candidates, not a complete calibration.
