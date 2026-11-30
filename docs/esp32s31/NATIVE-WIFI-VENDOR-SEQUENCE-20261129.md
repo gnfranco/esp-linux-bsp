@@ -442,3 +442,40 @@ fault suite PASS; strict checkpatch 0/0/0. Kernel XIP build PASS,
 4265676 bytes, SHA256 e45c9d303625a287fede9ea90f94677d954cfe22183307764ba335267eff2fd3.
 No new RF operations or slave stores. Physical correction not yet tested.
 Reuse active Kbuild, 3.4G available.
+
+## Physical qualification: isolated BBPLL comparison on both masters
+
+Linux c3b9608a7be17bfe8c184c7d85b99bb185d47b64, BSP 3107cbb6048f.
+Selector-dependent RO TIMING1 bit24 correction physically PASS.
+SPL PMU transition 40000000->c0000000 and exact Linux admission PASS.
+Three generations, each with two fixed reads per master; all 12
+commands completed and both master results matched 00c10866.
+Physical comparison log times 17.506838, 19.978873, 22.452212 s.
+Every comparison restored route=00000004 and cfg=0000002d.
+Dwell 1009,1033,1024 ms; cumulative SAR checks 581,1101,1621.
+Owner claims, PM veto, restricted access, handoff and clean detach PASS.
+No BIAS slave writes, RF calibration, scan or worker integration.
+PREPARED_OWNER_BENCH_RC=0; SPL_AND_LINUX_BBPLL_COMPARE_PASS.
+Original three-span rollback and whole 16 MiB flash digest PASS.
+Original runtime probe returned status 97 solely because it expected
+Kingston DataTraveler; restored boot actually enumerated USB DISK 2.0,
+30322688 sectors. First follow-up reopened UART (automatic reset)
+and probed before USB block enumeration completed. Second independent
+probe retained kernel/DMA/SMP checks, allowed 8 s settling, verified
+high-speed enumeration, block device /dev/sda, size and speed=480,
+eth0, both harts, and CramFS RO. RESTORED_RUNTIME_PASS, exit 0.
+Original status/logs retained unchanged; recovery qualified by separate
+follow-up, not a rewritten FINAL_STATUS. No additional flash writes.
+Private Orion s31-runtime-bbpll-master-selector-20261130:
+session 6ad3b3c62795a27d616a9ae2d931006ef494a3c41618e01a78339389db9ab2b9;
+candidate UART f6fefe14c82a68ea699ea9bc891f8013e658a5154f6e6b5b210d1be1559339bf;
+owner dce7e36fa3db0bad09d7c931ab98cb55ca4b9bfe86a3aac7e088de9a48408d51;
+original restored log 7c90b6cce951b11a32cd07112c0b8053d8d1768801990b8ba87c6bb90089e38a;
+restore-followup-2/runtime.log d238a0927bf5aaf5fe604ac6269cdbbbd1552f450ea14201003e1bc9f52678e9.
+Next gate: integrate qualified master0 read-result latch and exact
+route/selector verification into a separate read-only BIAS worker
+profile, preserving the legacy profiles. Existing BIAS worker
+requires CTRL0=0, so cannot simply combine DT flags. No general
+vendor routing copy or undocumented bit26, no changed-value BIAS
+trial until the combined read-only profile is qualified.
+Disk 3.4G available; reused active Kbuild and transferred only delta.
