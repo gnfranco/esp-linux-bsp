@@ -45,6 +45,28 @@ typedef long long s64;
 #define CAP_SYS_RAWIO 17
 #define SYSTEM_RUNNING 1
 #define S31_CAL_PREPARED 1
+enum {
+    GROUP_OK, GROUP_INITIAL_SHORT, GROUP_MID_SHORT, GROUP_PRESTORE_SHORT,
+    GROUP_CONFIG, GROUP_BB, GROUP_BUSY, GROUP_WRONG=GROUP_BUSY+8,
+    GROUP_SIBLING=GROUP_WRONG+8, GROUP_DROP=GROUP_SIBLING+8,
+    GROUP_GRANT=GROUP_DROP+21, GROUP_DEADLINE=GROUP_GRANT+21,
+    GROUP_CASE_COUNT=GROUP_DEADLINE+21
+};
+static unsigned group_case, group_logs, group_store_checks[21];
+static const u32 group_store_words[]={
+    0x3bf87fff,0x5ffa0001,
+    0x5ffac00b,0x5ffac009,0x5ffac00f,0x5ffac00d,
+    0x5ffb400b,0x5ffb4009,0x5ffb400f,0x5ffb400d,
+    0x5ffb000f,0x5ffb000d,0x5ffb000b,0x5ffb0009,
+    0x5ffa800f,0x5ffa800d,0x5ffa800b,0x5ffa8009,
+    0x5ffa8008,0x3ff87fff,0x5ffa0000
+};
+static const u32 group_targets[][2]={
+    {0x100,0}, {0x100,0x00020000}, {0x100,0x04020000}, {0x100,0x04020100},
+    {0x100,0x04020000}, {0x100,0x00020000}, {0x100,0}, {0,0}
+};
+static const unsigned group_target_word[]={0,1,1,1,1,1,1,0};
+
 static void mock_dev_info(const char *fmt, ...);
 static void mock_dev_err(const char *fmt, ...);
 #define dev_info(dev, ...) mock_dev_info(__VA_ARGS__)
@@ -80,7 +102,7 @@ struct s31_prepared_bench {
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_vendor,worker_bias_bit1_attempted, runtime_bbpll_m0;
     bool worker_rf_pwr, worker_rf_observe, worker_rf_status_active, bbpll_route_attempted;
-    bool worker_pbus_read,worker_pbus_inverse,worker_pbus_pending,worker_pbus_debug;
+    bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
@@ -173,6 +195,16 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt,"modem-worker PBUS group verified ",sizeof("modem-worker PBUS group verified ")-1)) {
+        char line[256];
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(strstr(line,"generation=1 peak=00000100/04020100 restored=1"));
+        assert(pbus_stores==21 && pmu[0x184/4]==0xffff0000 && !p.worker_pbus_pending);
+        ++group_logs;
+    }
     if (!strncmp(fmt,"modem-worker pbus-read ",sizeof("modem-worker pbus-read ")-1)) {
         char line[256];
         va_list args;
@@ -253,6 +285,18 @@ static int s31_runtime_verify(struct s31_runtime *x)
 {
     assert(x==&r);
     ++checks;
+    if (p.worker_pbus_group) {
+        if (group_case==GROUP_MID_SHORT && ana_commands==14)
+            now=r.deadline_ms-800;
+        if (group_case>=GROUP_GRANT && group_case<GROUP_DEADLINE &&
+            checks==group_store_checks[group_case-GROUP_GRANT])
+            grant_lost=true;
+        if (group_case>=GROUP_DEADLINE &&
+            checks==group_store_checks[group_case-GROUP_DEADLINE])
+            now_us+=400000;
+        if (group_case==GROUP_PRESTORE_SHORT && checks==group_store_checks[0])
+            now=r.deadline_ms-799;
+    }
     if (p.worker_pbus_inverse && pbus_case>=PBUS_STORE_GRANT &&
         pbus_case<PBUS_STORE_DEADLINE && checks==pbus_store_checks[pbus_case-PBUS_STORE_GRANT])
         grant_lost=true;
@@ -274,6 +318,17 @@ static u32 readl(void *addr)
 if (p.worker_pbus_inverse && observation_reads==6 && addr==fe+0x884/4)
     return fe[0x884/4];
 if (p.worker_pbus_inverse && pbus_busy_reads && addr==fe+0x890/4) {
+    if (p.worker_pbus_group) {
+        unsigned command=(pbus_stores-3)/2;
+        assert(pbus_stores>=3 && pbus_stores<=17 && pbus_stores%2);
+        if (group_case==GROUP_BUSY+command || --pbus_busy_reads)
+            return fe[0x890/4] | BIT(31);
+        fe[0x898/4]=group_targets[command][0];
+        fe[0x89c/4]=group_targets[command][1];
+        if (group_case==GROUP_SIBLING+command)
+            fe[0x898/4+group_target_word[command]]^=BIT(31);
+        return fe[0x890/4];
+    }
     bool set=pbus_stores==3;
     assert(pbus_stores==3 || pbus_stores==5);
     if (pbus_case==(set?PBUS_BUSY_SET:PBUS_BUSY_INVERSE))
@@ -353,10 +408,35 @@ static void writel(u32 value,void *addr)
 {
     if (p.worker_pbus_inverse && (addr==fe+0x884/4 || addr==fe+0x88c/4)) {
         unsigned step=pbus_stores++;
-        assert(step<ARRAY_SIZE(pbus_store_words));
-        assert(addr==fe+pbus_store_offsets[step]/4 && value==pbus_store_words[step]);
         assert(p.worker_pbus_pending && p.worker_rf_status_active && rf_stores==1);
         assert(!grant_lost && !pbus_busy_reads && !sys[0x18/4]);
+        if (p.worker_pbus_group) {
+            assert(step<ARRAY_SIZE(group_store_words));
+            assert(addr==fe+(step==0 || step==19 ? 0x88c : 0x884)/4);
+            assert(value==group_store_words[step]);
+            if (group_case==GROUP_OK)
+                group_store_checks[step]=checks;
+            ++writes;
+            if (group_case==GROUP_DROP+step)
+                return;
+            *(u32 *)addr=value;
+            if (!step)
+                fe[0x890/4]=0x40800a50;
+            if (step==19)
+                fe[0x890/4]=0x00800a50;
+            if (addr==fe+0x884/4 && (value & BIT(1)))
+                pbus_busy_reads=2;
+            if (step>=3 && step<=17 && step%2 &&
+                group_case==GROUP_WRONG+(step-3)/2)
+                fe[0x898/4+group_target_word[(step-3)/2]]^=1;
+            if (!step && group_case==GROUP_CONFIG)
+                fe[0x854/4]^=1;
+            if (!step && group_case==GROUP_BB)
+                sys[0x18/4]=BIT(1);
+            return;
+        }
+        assert(step<ARRAY_SIZE(pbus_store_words));
+        assert(addr==fe+pbus_store_offsets[step]/4 && value==pbus_store_words[step]);
         if (pbus_case==PBUS_OK)
             pbus_store_checks[step]=checks;
         ++writes;
@@ -660,7 +740,8 @@ static void reset(void)
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
     model_vendor=p.worker_rf_pwr=p.worker_rf_status_active=rf_dwelled=rf_selector_restored=false;
     rf_fault=RF_OK;
-    p.worker_rf_observe=p.worker_pbus_read=p.worker_pbus_inverse=false;
+    p.worker_rf_observe=p.worker_pbus_read=p.worker_pbus_inverse=p.worker_pbus_group=false;
+    group_case=group_logs=0;
     p.worker_pbus_pending=p.worker_pbus_debug=false;
     pbus_case=pbus_stores=pbus_busy_reads=0;
     pbus_deadline_injected=false;
@@ -778,9 +859,20 @@ static void test_bias_profiles(void)
     np.flags[27]=S31_RUNTIME_PBUS_READ_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_pbus_read && p.worker_rf_observe && !p.worker_pbus_inverse);
+    np.flags[29]=S31_RUNTIME_PBUS_GROUP_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[28]=S31_RUNTIME_PBUS_INVERSE_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_pbus_inverse && p.worker_pbus_read && p.worker_rf_observe);
+    assert(p.worker_pbus_group && p.worker_pbus_inverse &&
+           p.worker_pbus_read && p.worker_rf_observe);
+    for (unsigned i=26;i<=28;i++) {
+        const char *saved=np.flags[i];
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[29]=NULL;
+    assert(!s31_worker_register(&claims,&np) && !p.worker_pbus_group);
     np.flags[27]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[27]=S31_RUNTIME_PBUS_READ_DT;
@@ -1106,7 +1198,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1185,6 +1277,13 @@ int main(void)
             if (n>=RF_FAULT_COUNT+OBS_CASE_COUNT-1) {
                 p.worker_rf_observe=p.worker_pbus_read=p.worker_pbus_inverse=true;
                 pbus_case=n-(RF_FAULT_COUNT+OBS_CASE_COUNT-1);
+                if (pbus_case>=PBUS_CASE_COUNT) {
+                    p.worker_pbus_group=true;
+                    group_case=pbus_case-PBUS_CASE_COUNT;
+                    pbus_case=PBUS_OK;
+                    if (group_case==GROUP_INITIAL_SHORT)
+                        now=r.deadline_ms-940;
+                }
                 for (unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++)
                     fe[pbus_offsets[i]/4]=i<7?pbus_words[i]:0;
                 fe[0x884/4]=0x5ffa0000;
@@ -1229,6 +1328,46 @@ int main(void)
             default: break;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (p.worker_pbus_group) {
+                unsigned stopped=writes;
+                assert(group_logs==(group_case==GROUP_OK));
+                if (group_case==GROUP_INITIAL_SHORT) {
+                    assert(rc==-ESTALE && !pbus_stores && !rf_stores && !ana_writes);
+                    assert(!p.worker_pbus_pending && !s31_icg_bench_fault);
+                } else if (group_case<=GROUP_PRESTORE_SHORT || group_case==GROUP_DEADLINE) {
+                    bool success=group_case==GROUP_OK;
+                    assert(rc==(success?S31_PHY_WORKER_RF_PWR_READY:-ENODATA));
+                    assert(pbus_stores==(success?21:0) && !p.worker_pbus_pending && !p.worker_pbus_debug);
+                    assert(rf_stores==2 && final_step==FINAL_OPS && slave[0]==0x77 && slave[1]==0x77);
+                    assert(!s31_icg_bench_fault && w.bias_vendor_seen && !p.worker_bias_m0_store_pending);
+                    assert(fe[0x884/4]==0x5ffa0000 && fe[0x890/4]==0x00800a50);
+                    for (unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++)
+                        assert(fe[pbus_offsets[i]/4]==(i<7?pbus_words[i]:0));
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EALREADY);
+                } else {
+                    unsigned count=1;
+                    if (group_case>=GROUP_DEADLINE)
+                        count=group_case-GROUP_DEADLINE;
+                    else if (group_case>=GROUP_GRANT)
+                        count=group_case-GROUP_GRANT;
+                    else if (group_case>=GROUP_DROP)
+                        count=group_case-GROUP_DROP+1;
+                    else if (group_case>=GROUP_SIBLING)
+                        count=3+2*(group_case-GROUP_SIBLING);
+                    else if (group_case>=GROUP_WRONG)
+                        count=4+2*(group_case-GROUP_WRONG);
+                    else if (group_case>=GROUP_BUSY)
+                        count=3+2*(group_case-GROUP_BUSY);
+                    assert(rc==-EIO && pbus_stores==count && p.worker_pbus_pending==(count!=0));
+                    assert(rf_stores==1 && !final_step && p.worker_bias_m0_store_pending &&
+                           s31_icg_bench_fault && !w.bias_vendor_seen);
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                    now=r.deadline_ms;
+                    s31_runtime_expiry_work(&p.expiry);
+                }
+                assert(writes==stopped);
+                continue;
+            }
             if (p.worker_pbus_inverse) {
                 unsigned stopped=writes;
                 if (pbus_case==PBUS_SHORT_LEASE) {
@@ -1727,6 +1866,7 @@ int main(void)
     puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
+    printf("S31_WORKER_PBUS_GROUP_MODEL_PASS %u cases, all 21 stores and quarantine\n", GROUP_CASE_COUNT);
     printf("S31_WORKER_PBUS_INVERSE_MODEL_PASS %u cases, all nine stores and quarantine\n", PBUS_CASE_COUNT);
     printf("S31_WORKER_RF_PWR_MODEL_PASS %u cases, per-read health, split deadlines, exact held latches and restore boundaries\n", RF_FAULT_COUNT);
     printf("S31_WORKER_RF_OBSERVE_MODEL_PASS %u cases, powered reads, inverse and quarantine\n", OBS_PBUS_OK-1);
