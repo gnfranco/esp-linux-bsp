@@ -657,3 +657,33 @@ Kernel 4265676 bytes SHA256 74f99f4b771ea630fe93bab25629906e17064186421599b8d259
 DTB 12271 bytes SHA256 14000f691f64902583a5f77d145649e118df601158a4493c4fa734bb70bc5e13.
 Guard gzip SHA256 13e75d7417371619785eb19cd21c8bb46507ae9f1fb021a1500dd404b401cd35.
 Physical gate not yet tested. Reused Kbuild, 3.3 GiB available.
+
+## Physical qualification: actual vendor BIAS call path
+
+Linux dcbae1a43515, BSP cf3245f. Candidate/SPL/DTB/guard hashes
+verified on Orion. Original and candidate whole-flash digest PASS.
+Both harts followed actual linked phy_rf_init and phy_bias_reg_set
+CPU control flow; qualified clock/mode substitutions and batched
+fixed vendor BIAS stores plus independent readbacks/inverses.
+Reg0 77->af->77 and reg1 77->7f->77, 25 commands per hart.
+S31_BIAS_VENDOR_PASS and S31_REAL_ENTRY_VENDOR_BIAS_NEXT_PMU_PASS
+each twice, next protected access 0x20704184 in phy_open_i2c_xpd_new.
+All three generations BBPLL master0=master1=00c20866, route=4,
+selector=2d. Dwell 1112/1128/1034ms, cumulative SAR
+checks 11238/22409/22945. Handoff and clean detach PASS.
+No legacy BIAS write path, no PMU write, no actual full calibration
+or vendor timing fidelity claimed. RF_EXECUTION_ALLOWED=false.
+PREPARED_OWNER_BENCH_RC=0, kernel log screen no matches.
+Exact three-span rollback and whole 16 MiB flash digest PASS.
+Restored original Linux SMP, eth0, USB block 30322688 sectors at
+480 Mbit/s, UART_FREE, FINAL_STATUS=0.
+Private Orion s31-runtime-worker-vendor-bias-20261130 evidence:
+session a576549bc811e8048ef725ca5a499cff0ee85c93cb0f6cf8ac07bf2b67009c54;
+candidate UART fdf49c50e4a3a3a61ea1a6472b23e5aee085c7d198d33f3d2279b43f79133f50;
+owner 27fb8e25cf2e93a56e26ab63c979e4310d739629a159a86a7e0edaaa6d67a886;
+restored c05ab1080f786009121701fd88ade8e2b5de6bafed4f6ce14260edb1fc2fb20d.
+Next gate: official SDK 08e0d30a register definitions confirm
+PMU+0x184 = PMU_RF_PWC_REG (XPD_RF_CIRCUIT bits31:16 R/W),
+PMU+0xf0 = PMU_IMM_HP_CK_POWER_0_REG (WT fields, do not treat as
+ordinary R/W), PMU+0x208 = PMU_ANA_PERI_PWR_CTRL_REG.
+Audit exact vendor branch and stable state before any new writes.
