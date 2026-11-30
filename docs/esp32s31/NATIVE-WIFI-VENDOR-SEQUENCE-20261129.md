@@ -311,3 +311,49 @@ Next: compare vendor route/callback and command semantics, especially
 ROM bit26 and first bias pair, before enabling changed-value writes.
 The PMU release alone did not change readback; causation of prior
 changed-value failure remains unresolved. Do not copy reserved bits.
+
+## ROM REGI2C routing audit and storage discipline
+
+Exact qualified ESP-IDF reference ELF (86e6d908...cca6ef) examined on
+Orion using installed SDK tools; no new SDK copy, build, or flash.
+ROM read path 0x2f82a032 -> 0x2f829ffa obtains read-mask and host via
+callbacks, writes inverse read-mask to CONF1, issues command with bit26
+set, polls BUSY bit25, extracts returned data. ROM write at 0x2f82a30e
+uses lock and host callback, not the read-mask callback; ORs 0x05000000
+(bits 24 and 26). Bit26 is common to ROM reads and writes, not a
+write-only flag. SDK header documents bits24:0 and BUSY bit25 only.
+Official HAL does explicit slave selection for both reads and writes
+without bit26; its CONF1 mask covers 24 bits. No proof of bit26 semantics,
+so no replay in Linux. Physical reference first BIAS pair leaves
+CONF1=00fffeff, CTRL1=017f016a, CONF2 changes 00000004->0003fa04;
+bit26 is absent in post-command latch, not proof it had no effect.
+
+Decoded 14 slaves from exact ELF host/mask tables and cross-checked
+all against SDK HAL bit positions. Host 1: BB, TXRF, SDM, RFPLL,
+BIAS, ULP. Host 0: BBPLL, SAR_MASTER, SAR_SLAVE, PERIF, APLL,
+CPLL, MPLL, DIG_REG. Vendor callback computes
+CONF2=(old & 0xfffc000f)|0x0003fa00, so the route bits 17:4
+are changed together. Linux route=4 sends BIAS and BBPLL to master1.
+BIAS mask=0x40 (CONF1 selector 0xffffbf for full 24-bit SDK mask),
+BBPLL mask=0x80 (selector 0xffff7f). Existing Linux qualified selectors
+0xffbd and 0xff7d deliberately preserve original low bits and do not
+copy entire vendor word. Important: wholesale CONF2 copy would reroute
+SAR and MPLL/PSRAM-related slaves as well as BBPLL, so it is not an
+appropriate isolated test. Next discriminate vendor read/write command
+behavior with official reference and documented HAL, then evaluate
+isolated BBPLL route only under existing ownership and exact restoration
+contract. No physical change, RF, or changed-value BIAS trial in this
+audit. New audit-vendor-regi2c-route.py provides offline ELF decoding
+and negative tests; original ELF remains on Orion.
+
+Disk: shared linvora-dev backing filesystem 38G/33G, initial 3.0G
+available (92%). Four inactive Kbuild output trees session-build,
+native-wifi-f-only-build, irq-mask-kbuild-02, alignment-control-build:
+removed only generated .o/.o.cmd/.a.cmd (4 x 2897 files,
+about 449 MiB allocated). Verified .config, linked vmlinux, System.map,
+and xipImage hashes unchanged for each tree; source and evidence
+retained. Available space after cleanup 3.5G (91%). Active build
+wifi-reserve-kbuild-01 remains 140M. Reuse this build, keep reference
+firmware/ROM on Orion, avoid duplicated SDK/toolchain/full flash dumps
+on linvora-dev. Review disk before building; do not clean unrelated
+service data or browser cache.
