@@ -841,3 +841,23 @@ Checkpatch 0/0/0. Kernel 4269772 bytes SHA256
 DTB and guard unchanged from previous RF power trial. Reuse active
 Kbuild. No assertion about bit27 meaning or SDM readiness until
 physical confirmation.
+
+## Physical RF power and SDM readiness — first success, off check pending
+
+Linux 04b663fd8375, BSP c400ff8. Candidate and original whole-flash
+digest PASS. Core0 BIAS read 77/77 and BBPLL 00c10866.
+RF_PWC baseline zero, clock words 91580002/ffffffff/ffffffff/ffff0000.
+Stage 7 failure logged sdm=005b0063, proving both independent reads
+agreed on 5b with verified RF_PWC ffff0000 and full resource checks.
+The off write was issued, zero RF_PWC and clock match passed, then
+analog index4 (TIMING1) got 06000000 expected 07000000. Exact RO bit24
+transition, not writable config. No second hart or complete BIAS
+inverse claimed. Owner pinned; no further stores. FINAL_STATUS=1.
+Rollback whole 16MiB digest PASS; original SMP, Ethernet, USB HS
+480 Mbps, kernel log screen and UART_FREE PASS.
+Private Orion s31-runtime-worker-rf-power-status-20261130:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 114a95f43e40284422e77aab1fde32dd449aaee859d3378c659d1c6b0767c81e;
+owner 887fa4d4a69b75604bb13406d77be977c329ec7b79711f2fca61fd65e3134076;
+restored edb2f0b3845a118b2adf68937e74b633fd6edb569641b8a69c21fcaba5a403f2;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
