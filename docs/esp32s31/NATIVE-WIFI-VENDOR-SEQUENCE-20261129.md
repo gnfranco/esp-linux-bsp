@@ -861,3 +861,17 @@ UART 114a95f43e40284422e77aab1fde32dd449aaee859d3378c659d1c6b0767c81e;
 owner 887fa4d4a69b75604bb13406d77be977c329ec7b79711f2fca61fd65e3134076;
 restored edb2f0b3845a118b2adf68937e74b633fd6edb569641b8a69c21fcaba5a403f2;
 restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+
+## RF power-off timing correction candidate
+
+Linux 46ffd0e50066d4854dfd35017889bd4c27b8b574.
+After the verified power-off write and exact power/clock check,
+accept the previously observed TIMING1 07000000->06000000 transition
+only with original BIAS timing 06000000 and two agreeing reads.
+All other timing bits, resource checks and final baseline remain exact.
+No added stores. Extracted model normal and ASan/UBSan PASS, 23 RF
+cases including the observed transition and rejection of other bits.
+BBPLL regression PASS. Strict checkpatch 0/0/0. Kernel 4269772 bytes
+SHA256 9cc842f979b797b5a0ea04db89210ea64c341c700232958123f1d1523887a591.
+DTB and guard unchanged. Reused Kbuild, 3.3 GiB free.
+Physical qualification of this correction remains pending.

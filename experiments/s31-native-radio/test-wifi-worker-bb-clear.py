@@ -124,7 +124,7 @@ enum rf_fault {
     RF_GRANT, RF_EXPIRED, RF_BUSY, RF_CLOCK, RF_POWER_ON, RF_POWER_OFF,
     RF_BIAS_LATCH, RF_INVERSE, RF_TIMING, RF_HP_POWER, RF_PERI, RF_PAUSE_DRIFT,
     RF_STATUS_TRANSITION, RF_STATUS_STICKY, RF_STATUS_OTHER,
-    RF_STATUS_EARLY, RF_FAULT_COUNT
+    RF_STATUS_EARLY, RF_TIMING_OFF, RF_TIMING_OFF_OTHER, RF_FAULT_COUNT
 };
 static enum rf_fault rf_fault;
 static unsigned rf_stores, rf_reads;
@@ -180,6 +180,12 @@ static void writel(u32 value,void *addr)
             ana[0x18/4]|=BIT(26);
         if (rf_stores==2 && rf_fault==RF_STATUS_TRANSITION)
             ana[0x18/4]&=~BIT(27);
+        if (rf_stores==1 && (rf_fault==RF_TIMING_OFF || rf_fault==RF_TIMING_OFF_OTHER))
+            ana[0x0c/4]|=BIT(24);
+        if (rf_stores==2 && (rf_fault==RF_TIMING_OFF || rf_fault==RF_TIMING_OFF_OTHER))
+            ana[0x0c/4]&=~BIT(24);
+        if (rf_stores==2 && rf_fault==RF_TIMING_OFF_OTHER)
+            ana[0x0c/4]^=BIT(25);
         if (rf_stores==1 && rf_fault==RF_CLOCK)
             pmu[0x1cc/4]^=1;
         ++writes;
@@ -858,7 +864,7 @@ int main(void)
             } else if (rf_fault==RF_HP_POWER || rf_fault==RF_PERI) {
                 assert(rc==-EIO && s31_icg_bench_fault);
                 assert(!ana_writes && !rf_stores);
-            } else if (rf_fault==RF_OK || rf_fault==RF_BAD_SDM || rf_fault==RF_STATUS_TRANSITION) {
+            } else if (rf_fault==RF_OK || rf_fault==RF_BAD_SDM || rf_fault==RF_STATUS_TRANSITION || rf_fault==RF_TIMING_OFF) {
                 assert(rc==(rf_fault==RF_BAD_SDM ? -ENODATA : S31_PHY_WORKER_RF_PWR_READY));
                 assert(w.bias_vendor_seen && !s31_icg_bench_fault && rf_dwelled);
                 assert(rf_stores==2 && rf_reads==2 && rf_selector_restored);
@@ -875,7 +881,7 @@ int main(void)
                 assert(slave_writes==(rf_fault==RF_INVERSE ? 3u : 2u));
                 unsigned expected_stores=(rf_fault==RF_PAUSE_DRIFT || rf_fault==RF_STATUS_EARLY) ? 0 :
                     (rf_fault==RF_POWER_OFF || rf_fault==RF_BIAS_LATCH ||
-                     rf_fault==RF_INVERSE || rf_fault==RF_STATUS_STICKY) ? 2 : 1;
+                     rf_fault==RF_INVERSE || rf_fault==RF_STATUS_STICKY || rf_fault==RF_TIMING_OFF_OTHER) ? 2 : 1;
                 assert(rf_stores==expected_stores);
                 unsigned stopped=writes;
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
@@ -1214,7 +1220,7 @@ int main(void)
     puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
-    puts("S31_WORKER_RF_PWR_MODEL_PASS 21 cases, exact command order, no WT/peri writes");
+    puts("S31_WORKER_RF_PWR_MODEL_PASS 23 cases, exact command order, no WT/peri writes");
     puts("S31_WORKER_BIAS_VENDOR_MODEL_PASS 25 commands, grant loss at every command, wrong readback, profile gating and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 
