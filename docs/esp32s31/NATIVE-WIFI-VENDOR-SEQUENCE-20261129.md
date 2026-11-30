@@ -687,3 +687,31 @@ PMU+0x184 = PMU_RF_PWC_REG (XPD_RF_CIRCUIT bits31:16 R/W),
 PMU+0xf0 = PMU_IMM_HP_CK_POWER_0_REG (WT fields, do not treat as
 ordinary R/W), PMU+0x208 = PMU_ANA_PERI_PWR_CTRL_REG.
 Audit exact vendor branch and stable state before any new writes.
+
+## Next dependency: RF power and SDM readiness
+
+Static audit on Orion against official ESP-IDF 08e0d30a and ROM
+20260528 rev0. Actual official Wi-Fi reference ELF
+86e6d9085d08c23cac1a058efd078a35d7ff5c9fdc384790be58957ffdcca6ef
+calls phy_open_i2c_xpd_new(1) from phy_rf_init immediately after BIAS.
+PMU_RF_PWC_REG (+0x184) bits31:16 XPD_RF_CIRCUIT are R/W.
+Official pmu_ll_set_rf_power_control uses this field.
+PMU_IMM_HP_CK_POWER_0_REG (+0xf0) is NOT ordinary R/W:
+bit3 TIE_LOW_XPD_BB_I2C and bit28 TIE_HIGH_XPD_BB_I2C
+are WT, as are other XTAL/retention fields. Do not copy raw vendor
+read-modify-write or infer trigger state from register readback.
+PMU+0x208 bits30/31 are R/W; currently released c0000000 in qualified
+Linux profile, so vendor conditional release branch need not be replayed
+if exact live state is verified.
+ROM phy_wait_i2c_sdm_stable (body 0x2f823e76; jump 0x2f8016a0)
+samples counter MMIO 0x2010d800, reads SDM slave 0x63 via master1,
+register 0, and returns if data equals 0x5b OR counter difference
+exceeds 0x270f (9999 counts, units not yet qualified). Its void return
+does NOT distinguish timeout. Linux must independently bound the poll
+and verify the observed value, not assume a return proves readiness.
+Next reference: observe RF_PWC and clock power state at entry/return of
+actual vendor power routine in official Wi-Fi path; compare against
+Linux before defining mediated transition. No PMU writes or new flash
+performed in this audit. Preserve MPLL/PSRAM, SAR, and XTAL, and avoid
+unqualified WT trigger writes. Existing vendor BIAS physical PASS remains
+valid, but original timing and persistent calibration state not proven.
