@@ -965,3 +965,24 @@ Kernel compiled using existing Kbuild, 4269772 bytes SHA256
 92f4594f378da0b4e8a1f99b10851412b13af557c72266cd4ac313cf0bbae9ed.
 Unchanged DTB and guard. Delta transport prepared, 835 lines.
 Disk 3.1 GiB available. Physical qualification still pending.
+
+## Physical RF final dual-master attempt
+
+Linux b955399b0aa7, BSP aa79407. Original and candidate whole-flash
+digest PASS. Core0 initial dual-master BBPLL 00c10866, BIAS 77/77;
+RF_PWC baseline zero, clock words 91580002/ffffffff/ffffffff/ffff0000.
+The combined operation failed without a final dual-master success
+line or explicit final-stage diagnostic. No previous RF midpoint
+or inverse error was logged; control flow suggests refusal in the
+new final check, but exact step and result are not yet established.
+Do not infer that the four reads completed. A possible issue is
+the final per-read deadline including full resource checks; audit
+with stage-specific instrumentation before changing any limits.
+Owner pinned, no core1 test. Whole 16 MiB rollback digest PASS,
+restored Linux SMP0-1, Ethernet, USB HS 480 Mbps and UART_FREE PASS.
+FINAL_STATUS=1. Private Orion s31-runtime-worker-rf-power-bbpll-20261130:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART e81cf75ec4da959110d796f39593f6575ba589a2ddcf1de9833ba033198d9eb9;
+owner 6c1fefda865420375c4caaa107654f54a55504af69d6edce04f3154a51cea08b;
+restored 727b779e4a18ee0ca37824fe0318cafc5aa62f0416139437dc5ffbfda395dd23;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
