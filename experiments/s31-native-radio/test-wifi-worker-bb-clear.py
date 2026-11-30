@@ -80,6 +80,7 @@ struct s31_prepared_bench {
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
     bool worker_bias_vendor,worker_bias_bit1_attempted, runtime_bbpll_m0;
     bool worker_rf_pwr, worker_rf_observe, worker_rf_status_active, bbpll_route_attempted;
+    bool worker_pbus_read;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
@@ -103,7 +104,7 @@ struct s31_prepared_bench {
     void *dev;
 };
 struct file {void *private_data;};
-static u32 sys[0x34/4],fe[0x894/4],lp[0x5c/4];
+static u32 sys[0x34/4],fe[0x8a8/4],lp[0x5c/4];
 static u32 pmu[0x400/4],ana[0x40/4];
 static u32 bb80;
 static struct backend b={.fe=fe,.pmu=pmu,.ana=ana,.bb80=&bb80};
@@ -150,13 +151,22 @@ enum {
 static const unsigned final_command_steps[]={2,3,7,8};
 static unsigned final_case, final_step;
 static char final_diagnostic[256];
-static unsigned final_success_logs;
+static unsigned final_success_logs, pbus_logs;
 static const u32 final_varied_results[]={0x00c00866,0x00cf0866,0x00c30866,0x00c90866};
 static void *final_poll_addr;
 static u64 final_ready_us;
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt,"modem-worker pbus-read ",sizeof("modem-worker pbus-read ")-1)) {
+        char line[256];
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(strstr(line,"mode=3ff87fff config=06050400/110f0e07/16151412/1d1c1b17/2826251e/2d2c2b29 fields=00000000/00000100/04020100/00000000/00000000"));
+        ++pbus_logs;
+    }
     if (!strncmp(fmt, "modem-worker rf-final-bbpll ", sizeof("modem-worker rf-final-bbpll ")-1)) {
         assert(final_step==FINAL_OPS);
         if (final_success_logs && (final_case==FINAL_VARIATION || final_case==FINAL_SLOW_CHECKS)) {
@@ -194,10 +204,13 @@ static bool rf_dwelled, rf_selector_restored;
 enum observe_case {
     OBS_DISABLED, OBS_IDLE, OBS_UNSTABLE, OBS_UNAVAILABLE, OBS_BUSY, OBS_TRIGGER,
     OBS_PHASE, OBS_WINDOW, OBS_SESSION, OBS_GRANT, OBS_POWER, OBS_CLOCK,
-    OBS_OFF, OBS_INVERSE, OBS_BAD_SDM, OBS_ADMISSION, OBS_CASE_COUNT
+    OBS_OFF, OBS_INVERSE, OBS_BAD_SDM, OBS_ADMISSION,
+    OBS_PBUS_OK, OBS_PBUS_UNSTABLE, OBS_PBUS_UNAVAILABLE, OBS_PBUS_GRANT, OBS_PBUS_PHASE, OBS_CASE_COUNT
 };
 static enum observe_case observation_case;
-static unsigned observation_reads;
+static unsigned observation_reads, pbus_reads;
+static const unsigned pbus_offsets[]={0x854,0x858,0x85c,0x860,0x864,0x868,0x88c,0x894,0x898,0x89c,0x8a0,0x8a4};
+static const u32 pbus_words[]={0x06050400,0x110f0e07,0x16151412,0x1d1c1b17,0x2826251e,0x2d2c2b29,0x3ff87fff,0,0x100,0x04020100,0,0};
 
 static u32 slave[2];
 static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *sample);
@@ -226,6 +239,18 @@ static int s31_start_hold_locked(struct s31_prepared_bench *x)
 {assert(x==&p);r.session.lease.phase=S31_CAL_PREPARED;r.session.lease.live.generation=1;r.deadline_ms=1000;return 0;}
 static u32 readl(void *addr)
 {
+for(unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++) {
+    if(addr!=fe+pbus_offsets[i]/4) continue;
+    assert(p.worker_pbus_read && p.worker_rf_observe && rf_stores==1 &&
+           rf_reads==2 && ana_commands==14 && pmu[0x184/4]==0xffff0000);
+    assert(i==pbus_reads%ARRAY_SIZE(pbus_offsets));
+    ++pbus_reads;
+    if(observation_case==OBS_PBUS_UNSTABLE && pbus_reads==24) return pbus_words[i]^1;
+    if(observation_case==OBS_PBUS_UNAVAILABLE && i==11) return U32_MAX;
+    if(observation_case==OBS_PBUS_GRANT && pbus_reads==24) grant_lost=true;
+    if(observation_case==OBS_PBUS_PHASE && pbus_reads==24) now_us+=31000;
+    return pbus_words[i];
+}
 if (addr==fe+0x884/4 || addr==fe+0x448/4 ||
     (addr==fe+0x890/4 && (observation_reads==1 || observation_reads==4))) {
     assert(p.worker_rf_observe && rf_stores==1 && rf_reads==2 && ana_commands==14);
@@ -275,6 +300,8 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    for(unsigned i=0;i<ARRAY_SIZE(pbus_offsets);i++)
+        assert(addr!=fe+pbus_offsets[i]/4);
     assert(addr!=fe+0x884/4 && addr!=fe+0x448/4 &&
            addr!=ana+0x24/4 && addr!=ana+0x28/4 && addr!=ana+0x2c/4);
     assert(addr!=fe+0x890/4 || !p.worker_rf_status_active);
@@ -556,9 +583,9 @@ static void reset(void)
     p.worker_bias_vendor=p.worker_bias_m0_test=p.worker_bias_m0_store_pending=false;
     model_vendor=p.worker_rf_pwr=p.worker_rf_status_active=rf_dwelled=rf_selector_restored=false;
     rf_fault=RF_OK;
-    p.worker_rf_observe=false;
+    p.worker_rf_observe=p.worker_pbus_read=false;
     observation_case=OBS_DISABLED;
-    observation_reads=0;
+    observation_reads=pbus_reads=pbus_logs=0;
     rf_stores=rf_reads=rf_off_wait=final_step=final_success_logs=0;
     final_poll_addr=NULL;
     final_diagnostic[0]='\0';
@@ -666,7 +693,14 @@ static void test_bias_profiles(void)
     assert(!p.worker_rf_observe);
     np.flags[26]=S31_RUNTIME_RF_OBSERVE_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_rf_observe);
+    assert(p.worker_rf_observe && !p.worker_pbus_read);
+    np.flags[27]=S31_RUNTIME_PBUS_READ_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_pbus_read && p.worker_rf_observe);
+    np.flags[26]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[26]=S31_RUNTIME_RF_OBSERVE_DT;
+    np.flags[27]=NULL;
     np.flags[0]=S31_RUNTIME_BIAS_VENDOR_DT;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[0]=S31_RUNTIME_RF_PWR_DT;
@@ -1063,6 +1097,7 @@ int main(void)
             if (n>=RF_FAULT_COUNT) {
                 observation_case=n-RF_FAULT_COUNT+1;
                 p.worker_rf_observe=true;
+                p.worker_pbus_read=observation_case>=OBS_PBUS_OK;
                 if (observation_case==OBS_OFF)
                     rf_fault=RF_POWER_OFF;
                 if (observation_case==OBS_INVERSE)
@@ -1103,16 +1138,19 @@ int main(void)
             }
             if (observation_case) {
                 assert(observation_reads==(observation_case==OBS_BAD_SDM ? 0 : 6));
-                if (observation_case>=OBS_WINDOW && observation_case<=OBS_INVERSE) {
+                assert(pbus_reads==(p.worker_pbus_read?24:0));
+                assert(pbus_logs==(observation_case==OBS_PBUS_OK?1:0));
+                if ((observation_case>=OBS_WINDOW && observation_case<=OBS_INVERSE) ||
+                    observation_case==OBS_PBUS_GRANT) {
                     assert(rc==-EIO && s31_icg_bench_fault && !w.bias_vendor_seen);
                     assert(p.worker_bias_m0_store_pending && p.worker_bias_bit1_attempted);
-                    assert(rf_stores==(observation_case>=OBS_OFF ? 2 : 1));
+                    assert(rf_stores==((observation_case==OBS_OFF || observation_case==OBS_INVERSE) ? 2 : 1));
                     unsigned stopped=writes;
                     now=r.deadline_ms;
                     s31_runtime_expiry_work(&p.expiry);
                     assert(writes==stopped);
                 } else {
-                    assert(rc==(observation_case==OBS_IDLE ? S31_PHY_WORKER_RF_PWR_READY : -ENODATA));
+                    assert(rc==((observation_case==OBS_IDLE || observation_case==OBS_PBUS_OK) ? S31_PHY_WORKER_RF_PWR_READY : -ENODATA));
                     assert(!s31_icg_bench_fault && w.bias_vendor_seen && rf_stores==2);
                     assert(!p.worker_rf_status_active && !p.worker_bias_m0_store_pending &&
                            !p.worker_bias_bit1_attempted && !p.bbpll_route_attempted);
@@ -1122,7 +1160,7 @@ int main(void)
                 }
                 continue;
             }
-            assert(!observation_reads);
+            assert(!observation_reads && !pbus_reads && !pbus_logs);
             if (final_case==FINAL_SHORT_LEASE) {
                 assert(rc==-ESTALE && !ana_writes && !rf_stores && !final_step);
             } else if (n>=RF_FINAL_CASES && final_case>=FINAL_WINDOW) {
@@ -1551,7 +1589,8 @@ int main(void)
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_RF_PWR_MODEL_PASS %u cases, per-read health, split deadlines, exact held latches and restore boundaries\n", RF_FAULT_COUNT);
-    printf("S31_WORKER_RF_OBSERVE_MODEL_PASS %u cases, powered reads, inverse and quarantine\n", OBS_CASE_COUNT-1);
+    printf("S31_WORKER_RF_OBSERVE_MODEL_PASS %u cases, powered reads, inverse and quarantine\n", OBS_PBUS_OK-1);
+    printf("S31_WORKER_PBUS_READ_MODEL_PASS %u cases, exact two-pass reads, no writes, refusal and quarantine\n", OBS_CASE_COUNT-OBS_PBUS_OK);
     puts("S31_WORKER_BIAS_VENDOR_MODEL_PASS 25 commands, grant loss at every command, wrong readback, profile gating and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
 
