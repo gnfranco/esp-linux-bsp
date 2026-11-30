@@ -1060,3 +1060,51 @@ UART 750f8c2553dbaf44470c3fda30f051a1677af97aa500756604a2ee220538af34;
 owner 5a73630867d290c3af61b00513b3d6812c9c4769ad6c5b55b616d8fdcf7bacc1;
 restored c4e1be3bc3773e2babb08f444abe2458a2605512e1664eae329c0cbed50ee1f3;
 restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
+
+## RF-final functional verification candidate
+
+Based on Linux 8e29832874b7 and BSP af8ae41. The diagnostic sampled
+master1 read 0 as 00c20866 after 6286/260/6106 us in precheck, poll and
+postcheck. Its whole-read 10 ms limit rejected the completed command.
+The RF-final command now gets 10 ms from immediately before its
+REGI2C store through observation of BUSY clear. Precheck and postcheck
+use the overall final deadline and the original session deadline.
+
+Reserve 150 ms of the existing lease for final verification, with a
+fresh budget check at entry. The final window covers entry through
+verified selector and route restoration. Four 10 ms command budgets,
+eight full per-read checks and six full boundary checks at roughly
+6.3 ms each account for about 128 ms. The 150 ms cap leaves about
+22 ms above that estimate. The single observed hardware read supplies
+an estimate, so a slower board or delayed resource check can still
+cause refusal and leave the owner pinned. The RF-on SDM sequence
+continues to use its existing 100 ms whole-window deadline.
+
+Each of the four fresh reads must independently have BBPLL reg8
+bits 7:4 equal to 0xC and exact command echo and remaining non-data
+bits. Bits 3:0 of reg8 are logged raw and have no assigned meaning.
+Existing precheck and postcheck latch comparisons still verify the
+actual per-master latch words. The final result publishes the second
+raw read of each master to its own held analog and compare latch
+slots after restore verification. The exact initial comparison and
+BIAS admission gates still run before this once-per-hold RF command.
+Expiry and restoration compare the live snapshot against each
+master's own recorded latch. The worker guard consumes the existing
+return code, which still requires the exact SDM ready word.
+
+The extracted model exercises independent healthy low nibbles on all
+four reads, expiry restoration with different held latch words,
+10.2 ms precheck and postcheck phases with BUSY clearing at 260 us,
+stuck BUSY, a late completion sample, final-window expiry, session
+expiry, resource drift and each documented unhealthy flag. Physical
+qualification is pending on both cores. This bounded diagnostic
+does not establish low-nibble semantics or production RF readiness.
+
+Linux functional candidate 666bdff60e3ea8c403340b57e0822b496c727e03.
+Codex exit 0. Independent normal and ASan/UBSan runs PASS (171 RF
+cases and BBPLL regression). Checkpatch 0/0/0. Existing Kbuild
+reused; kernel 4269772 bytes SHA256
+d60fdc0c5f64afacd2218f6feaaa23c1a67cc2425bcaf98f14bedcce2d68f71e.
+DTB and guard unchanged. Delta transport prepared, 704 lines.
+Physical qualification pending. 150 ms final window is an
+experimental engineering budget, not a measured hardware limit.
