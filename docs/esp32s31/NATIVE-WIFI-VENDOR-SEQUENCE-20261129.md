@@ -821,3 +821,23 @@ session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
 UART 6231ea2bedcae3006967d5a061e9b5bf07d3bbf950293b565420a081458a490d;
 owner 02b1f83610191097b02bf8f56b1d3f326ac3e7417c97b329119b54f879bda7cb;
 restored 5dbbe15dae32617a02567c10a4f92c1c2ddca6d56845b5691bf637ac5a48bfe2.
+
+## RF power status correction candidate
+
+Linux 04b663fd8375f9753e91971c3f2a12ad44759f8c.
+Permit exactly ANA_CONF0 2100e408->2900e408 only after RF_PWC
+ffff0000 and clock-state readback verification and before power-off.
+Both independent samples must agree in full. Other bits, all
+writable configuration, and original power-off status remain exact.
+No extra PMU/analog stores. Require remaining full verification
+window before enabling RF. Add explicit midpoint failure stage
+0=entry,1=pre-power,2=power readback,3=post-power check,
+4=timing,5=first SDM,6=second SDM,7=off verification,8=BIAS latch.
+Model normal and ASan/UBSan PASS: 21 RF cases, including exact
+observed status transition, wrong RO bit, premature bit27 and
+sticky bit27 after power-off. BBPLL and legacy models PASS.
+Checkpatch 0/0/0. Kernel 4269772 bytes SHA256
+3e06239896b560967085ca258275bee1e14d00796a95aeb8ca4bccda704cf135.
+DTB and guard unchanged from previous RF power trial. Reuse active
+Kbuild. No assertion about bit27 meaning or SDM readiness until
+physical confirmation.
