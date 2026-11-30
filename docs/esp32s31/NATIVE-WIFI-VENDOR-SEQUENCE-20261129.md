@@ -170,3 +170,37 @@ session.log SHA256
 7b4b4099f9f3fff1a3faebf2c2552e4b338dfa8c9efd46748525a841a3914f8e;
 restored.log SHA256
 df0dd3a990aa75d79cdc99922a9ffe7ea8a42e53b117588b4cc4f55e201b9bcb.
+
+## Public Wi-Fi API reference: first successful official calibration
+
+ROM ELF from installed esp-rom-elfs/20260528, ESP32-S31 rev0:
+SHA256 a52ad7513deb656a910a5740125f1cce2c7941f11ce57213b7b43aea93d5ab87.
+Core0 saved PC 0x2f827466 symbolizes to phy_disable_agc, which accesses
+FE+0x30 (0x20107030); Core1 0x400023ce resolves to panic_handler.c:179
+in the exact failing app ELF. Not proof of a stalled bus instruction.
+Public esp_wifi_init calls esp_wifi_power_domain_on before internal init.
+Unlike the earlier direct esp_phy_enable call, official init/start/stop/
+deinit passed physically with both wrappers and the watchdog enabled.
+No scan or association invoked, Wi-Fi and calibration NVS disabled.
+Calibration return=0, mode=2, calls=1, bias_calls=2. First pair of bias
+snapshots was overwritten by a second call after calibration returned;
+the old strict validator rejected that count. This is a capture-design
+failure, not an observed PHY failure. Do not equate this with Linux Wi-Fi.
+Entry: us=164146 lp=7 clk0=10201002 clk1=003be7ff pmu1c=19c00000
+pmu208=c0000000 ctrl1=01070561 conf1=00fffeff conf2=4.
+Return: us=226992 pmu208=c0000000 ctrl1=005b0063 conf1=00ffffef
+conf2=0003fa04. Later bias pair us=368893..368913, pmu208=80000000,
+ctrl1 0177016a -> 017f016a, conf1=00fffff7 conf2=0003fa04. This is
+command latch, not independent slave readback. Need retain first pair.
+ROM phy_i2c_writeReg entry 0x2f8012f4 -> 0x2f82a378 -> body 0x2f82a30e;
+body ORs 0x05000000 rather than SDK HAL/experimental Linux 0x01000000.
+Bit26 undocumented in SDK CTRL register, poll BUSY bit25; callbacks
+provide lock, routing, unlock. Do not replay reserved bit based on this.
+Full 16 MiB rollback digest PASS, stable Linux both harts/eth0, UART free.
+App 782016 bytes SHA256 811012d58f130110b2c1ab2965b3fd99fb9a7e591cc81c6062e280e87e4c09e6.
+ELF SHA256 9c10101079f3a76e9c54fa50fd09ad796f37ab6e8a10ee0036c0e97a7c49c6a3.
+Private logs Orion s31-phy-oracle-wifi-20261129/bench; UART SHA256
+dd3b8ecbf6cc91fed704dad4f838205b61a1ad2b5f166256e7933f55faa1ca6c.
+Session SHA256 553c5d9638de7bdb60e7adc4fa2bceae1344b15b883564eb00416a1d7fa0cdbb.
+Next: bounded multi-call trace, distinguish call inside register_chipv7_phy
+from later calls, compare first calibrated values and route/selector to Linux.
