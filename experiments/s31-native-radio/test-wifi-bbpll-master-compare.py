@@ -26,6 +26,8 @@ typedef uint64_t u64;
 #define s31_icg_bench_lock 0
 #define lockdep_assert_held(x) ((void)0)
 #define dev_info(...) ((void)0)
+#define dev_err(...) ((void)0)
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 """
 mock = r"""
 struct runtime { u64 deadline_ms; };

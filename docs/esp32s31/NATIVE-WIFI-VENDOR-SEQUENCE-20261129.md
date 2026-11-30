@@ -389,3 +389,27 @@ available. No physical test or flash write yet. Next use existing SPL
 and exact three-span recovery harness, with a hold-only test rather
 than worker application. Compare master0/master1 results and verify
 route/selector, lease expiry and full flash restoration.
+
+## First physical dual-master attempt and diagnostics
+
+Diagnostic Linux 2426d2e2be69a2374b9b8bde736134742793a830.
+First candidate a24f25929eec: baseline and candidate whole-flash digest
+PASS, released PMU admission and initial owner checks PASS. First hold
+failed with -EIO, phase=3, generation=1, attempted=verified=18.
+At 17.534849 s BBPLL route attempted; restoration unverified; owner
+pinned. Control flow proves initial master1 reads passed but does not
+identify whether master0 route/selector/sample/result failed. No claim
+that the route write itself succeeded. Three cycles not completed.
+Exact three-span rollback and whole 16 MiB digest PASS; original SMP,
+eth0, USB, kernel log clean, UART_FREE, FINAL_STATUS=1 (candidate).
+Private Orion evidence s31-runtime-bbpll-master-compare-20261129:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 44a8d4a4dd6e701c1235e5752b61f205fc20d849078d6479907aca91464fe4ce;
+owner 81179baa2a51704f7310befa1e69f2a452b26b73278d108350e459cc46749a27;
+restored 90952abc7e8cb30091c3cec209c25abf6a74d719d324e0619e84e8a738945301.
+Diagnostic adds failure-only messages with first mismatched index,
+expected/live values, expected route/selector, deadline/grant/sample
+refusal and invalid command completion. No new MMIO or relaxed predicate.
+Extracted model normal and ASan/UBSan PASS, strict checkpatch 0/0/0,
+XIP build PASS SHA256 cb0eaf4e4427116c91a02e0cc7bcc616b4f05b8c1ac013fb229c3e2cabe2cdbb.
+Same SPL/DTB, verified delta reconstructed on Orion. Disk 3.4G free.
