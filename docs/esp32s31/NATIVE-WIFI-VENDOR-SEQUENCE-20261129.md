@@ -479,3 +479,27 @@ requires CTRL0=0, so cannot simply combine DT flags. No general
 vendor routing copy or undocumented bit26, no changed-value BIAS
 trial until the combined read-only profile is qualified.
 Disk 3.4G available; reused active Kbuild and transferred only delta.
+
+## Combined dual-master BBPLL and read-only BIAS candidate
+
+Linux b4d2acb853810662a81e7de00a7911639d2420b1.
+Separate default-off esp,phy-bias-m0 requires released PMU state and
+the existing clock-pair worker prerequisites. Reject combination with
+standalone BBPLL comparison or any other BIAS profile. At hold start
+reuse qualified dual-master BBPLL comparison, restoring route 4 and
+selector 0x2d. BIAS uses the already qualified master1 read sequence.
+Require both recorded BBPLL latches equal, valid and unchanged at BIAS
+entry; validate full original baseline using local normalized copy,
+then retain actual CTRL0 in all live comparisons. Final BBPLL read
+must exactly match previously qualified value. No BIAS slave writes,
+no new commands, no reserved bit26; legacy profiles unchanged.
+Extracted worker model 14 groups PASS normal and ASan/UBSan, including
+combined profile pre/mid-read master0 drift and final data refusal.
+Dual-master comparison model PASS normal and ASan/UBSan, including
+496 non-exempt timing bit fault injections. Checkpatch 0/0/0.
+XIP build PASS 4265676 bytes SHA256
+e48ad2a6d68057b933c62b1879647b17649ca1cc30995fab3ed021b89e005873.
+DTB 12270 bytes SHA256
+682db4694af92fad258d9f04b67be179d6c93169c78c051bd2e318daad09a10c.
+Reuse existing guard in bias-read mode; no new application required.
+Physical combination not yet tested. Reused active Kbuild, 3.4G free.
