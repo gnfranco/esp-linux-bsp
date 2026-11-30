@@ -503,3 +503,26 @@ DTB 12270 bytes SHA256
 682db4694af92fad258d9f04b67be179d6c93169c78c051bd2e318daad09a10c.
 Reuse existing guard in bias-read mode; no new application required.
 Physical combination not yet tested. Reused active Kbuild, 3.4G free.
+
+## Physical qualification: combined dual-master BBPLL and BIAS
+
+Linux b4d2acb85381, BSP fe353aa. Exact candidate/SPL/DTB/guard hashes
+verified on Orion. Original and candidate whole-flash digest PASS.
+Three generations dual-master BBPLL comparison PASS (12 fixed reads).
+Master0=master1=00c10866, route=4, selector=2d in all three.
+Worker BIAS read PASS in generations 1 and 2, reg0=77 reg1=77,
+final CTRL1=00c10866. Both worker harts, no BIAS slave writes.
+Dwell 1134/1138/1022 ms; cumulative SAR checks 3308/6549/7085.
+Owner, FE/clock pair, handoff restoration and clean detach PASS.
+PREPARED_OWNER_BENCH_RC=0, kernel log screen no matches.
+Exact three-span rollback and full 16 MiB flash digest PASS.
+Restored Linux SMP, eth0, USB block device 30322688 sectors at
+480 Mbit/s, corrected brand-independent probe PASS; UART_FREE.
+FINAL_STATUS=0. No calibration or RF operation in Linux.
+Private Orion s31-runtime-worker-bias-m0-20261130 evidence:
+session 8870b559b5fb68d047268a2967d23864dbc9b2ac7f7bd17596d9964fd9cff4e1;
+candidate UART d99967e87171ed7a093557dcf35ce843d321ec394d10bede49e3e154ca31b977;
+owner f5fae0339943bebde4e10f89d5d58dcb27fa124c6bbc7dcfc2274ae1148215e7;
+restored bfe2639224a2436fd6f476ec09217a09b24c33dfe8e9816c76f84f0a7452d1f0.
+Next qualify fixed idempotent BIAS write control separately under the
+combined exact grant/latch contract before considering changed values.
