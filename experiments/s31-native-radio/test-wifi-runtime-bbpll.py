@@ -82,8 +82,11 @@ static bool s31_ana_idle(void *unused)
 static int s31_prepared_ana_sample(struct s31_prepared_bench *unused, u32 *out)
 {
     const unsigned off[] = {15,0,1,2,3,5,7,8,11};
+    _Static_assert(sizeof(off) / sizeof(off[0]) == S31_ANA_OBS_SW0,
+                   "legacy analog sample inventory");
     (void)unused;
-    for (unsigned i=0;i<S31_ANA_OBS_COUNT;i++) out[i]=regs[off[i]];
+    for (unsigned i=0;i<S31_ANA_OBS_COUNT;i++)
+        out[i]=i<S31_ANA_OBS_SW0 ? regs[off[i]] : 0;
     if (bad_final) out[S31_ANA_OBS_TIMING0] ^= 1;
     return 0;
 }
@@ -111,9 +114,13 @@ int main(void)
         assert(s31_runtime_bbpll(&p)==-EIO);
         assert(writes==count_before[i-1]);
     }
-    for (i=0;i<S31_ANA_OBS_COUNT;i++) {
+    for (i=0;i<S31_ANA_OBS_SW0;i++) {
         reset(); held[i]^=1;
         assert(s31_runtime_bbpll(&p)==-EIO && writes==0);
+    }
+    for (;i<S31_ANA_OBS_COUNT;i++) {
+        reset(); held[i]^=1;
+        assert(s31_runtime_bbpll(&p)==-EIO && writes==4);
     }
     for (i=1;i<=2;i++) {
         reset(); bad_cmd=i;
@@ -139,7 +146,7 @@ int main(void)
         assert(s31_runtime_bbpll_result(0x00c00866 | (i<<16)));
     for (i=0;i<32;i++)
         assert(s31_runtime_bbpll_result(0x00c00866 ^ BIT(i)) == (i>=16 && i<=19));
-    puts("PASS: BBPLL 2 cycles, 6 grant boundaries, 17 negative conditions, 16 status values, 32 bit flips");
+    puts("PASS: BBPLL 2 cycles, 6 grant boundaries, full sample comparison, 16 status values, 32 bit flips");
     return 0;
 }
 """
