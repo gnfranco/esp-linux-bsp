@@ -791,3 +791,33 @@ Stripped guard SHA256
 122 ROM assignments, raw vendor PMU routine guarded; RF_EXECUTION_ALLOWED=false
 refers to unmediated vendor execution, not absence of physical RF power.
 Active Kbuild reused, 3.3 GiB free. Physical trial pending.
+
+## First Linux RF power physical trial — precise status boundary
+
+Linux 790d468450d4, BSP 3dae501. Full original and candidate 16MiB
+flash digest PASS. SPL/DTB/guard reconstruction and hashes PASS.
+Core0 BIAS_READ passed (77/77, BBPLL 00c20866).
+RF_PWC baseline 00000000; clock states 91580002/ffffffff/ffffffff/ffff0000.
+The combined profile reached the midpoint with AF/7F verified,
+but the full check refused ANA_CONF0=2900e408 (expected 2100e408).
+All other five-word clock sample values matched: FE400=1e7,
+FE800=7, HP=5dc00000, PERI=c0000000. XOR=08000000.
+Official SDK 08e0d30a components/soc/esp32s31/include/modem/
+i2c_ana_mst_reg.h defines ANA_STATUS0 bits31:24 RO and
+ANA_CONF0 bits23:0 R/W. Thus the observed difference is in RO
+status, not a change to the writable configuration. Meaning of the
+individual status bit is not documented. The log does not identify
+the exact RF probe substep or prove the power store completed;
+no SDM result and no core1 trial. Owner correctly pinned, no
+blind inverse. Need exact stage diagnostics and bounded acceptance
+of only the observed RO status transition, with all other bits
+and RF_PWC checked. Do not mask the whole status byte or change
+MPLL/PSRAM. Post-power-off state remains unqualified.
+PREPARED_OWNER_BENCH_RC=1, FINAL_STATUS=1 (failed experiment).
+Exact rollback whole flash digest PASS; restored Linux SMP,
+Ethernet and USB HS 480 Mbps PASS, UART_FREE.
+Orion private s31-runtime-worker-rf-power-20261130 evidence:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 6231ea2bedcae3006967d5a061e9b5bf07d3bbf950293b565420a081458a490d;
+owner 02b1f83610191097b02bf8f56b1d3f326ac3e7417c97b329119b54f879bda7cb;
+restored 5dbbe15dae32617a02567c10a4f92c1c2ddca6d56845b5691bf637ac5a48bfe2.
