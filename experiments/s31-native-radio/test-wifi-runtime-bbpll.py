@@ -8,7 +8,7 @@ import tempfile
 
 source = (pathlib.Path(sys.argv[1]) / "drivers/soc/esp32s31-wifi-irq.c").read_text()
 enum = source[source.index("enum s31_ana_observed {"):source.index("/* A matching idle sample")]
-func = source[source.index("static bool s31_runtime_bbpll_result("):source.index("static void s31_runtime_expiry_work(")]
+func = source[source.index("static bool s31_runtime_bbpll_result("):source.index("static int s31_runtime_fe_sample(")]
 prefix = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -41,11 +41,12 @@ struct s31_prepared_bench {
     struct runtime *runtime;
     void *dev;
     u32 *held_ana;
+    u32 ana_power_expected;
 };
 static u32 regs[16], pmu[0x210/4], held[S31_ANA_OBS_COUNT];
 static struct backend b = {regs,pmu};
 static struct runtime r;
-static struct s31_prepared_bench p = {&b,&r,0,held};
+static struct s31_prepared_bench p = {&b,&r,0,held,0x40000000};
 static unsigned writes, checks, lose, bad_cmd, timeout_cmd, bad_final;
 static unsigned cmd, poll_timeout, bad_selected_rw;
 static u32 readl(void *addr) { return *(u32 *)addr; }
@@ -92,7 +93,7 @@ static void reset(void)
     writes=checks=lose=bad_cmd=timeout_cmd=bad_final=cmd=poll_timeout=bad_selected_rw=0;
     regs[15]=S31_ANA_DATE_ID; regs[2]=0x07000000; regs[3]=0x06000000;
     regs[5]=0x40000001; regs[7]=0x2d; regs[8]=4; regs[11]=0x42;
-    pmu[0x208/4]=0x40000000;
+    pmu[0x208/4]=p.ana_power_expected=0x40000000;
     s31_prepared_ana_sample(&p,held);
 }
 """
@@ -120,6 +121,12 @@ int main(void)
         reset(); timeout_cmd=i;
         assert(s31_runtime_bbpll(&p)==-EIO && writes==i+1);
     }
+    reset(); pmu[0x208/4]=0xc0000000;
+    assert(s31_runtime_bbpll(&p)==-EIO && writes==0);
+    reset(); p.ana_power_expected=0xc0000000;
+    assert(s31_runtime_bbpll(&p)==-EIO && writes==0);
+    reset(); pmu[0x208/4]=p.ana_power_expected=0xc0000000;
+    assert(s31_runtime_bbpll(&p)==0 && writes==4 && cmd==2);
     reset(); bad_final=1;
     assert(s31_runtime_bbpll(&p)==-EIO && writes==4);
     reset(); regs[0]=BIT(25);

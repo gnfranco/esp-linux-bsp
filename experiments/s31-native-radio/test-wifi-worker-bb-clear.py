@@ -83,6 +83,7 @@ struct s31_prepared_bench {
     bool worker_clock_pair,worker_data_attempted,worker_bb80_attempted;
     u32 worker_bb80;
     u32 worker_clock_saved[5];
+    u32 ana_power_expected;
     u32 worker_rf_saved;
     u32 held_ana[S31_ANA_OBS_COUNT];
     struct work_struct expiry;
@@ -104,7 +105,7 @@ static bool s31_icg_bench_fault,privileged;
 static unsigned reads,writes,checks,bad_check,bad_read,now_calls,expire_at,delay_calls;
 static bool ana_drift, model_ana, grant_lost;
 enum bias_fault { BIAS_OK, BIAS_ECHO, BIAS_BUSY, BIAS_REPEAT, BIAS_DEADLINE,
-                  BIAS_GRANT, BIAS_FINAL, BIAS_BBPLL, BIAS_BURST, BIAS_LATE, BIAS_MARGIN, BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE };
+                  BIAS_GRANT, BIAS_FINAL, BIAS_BBPLL, BIAS_BURST, BIAS_LATE, BIAS_MARGIN, BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_PERIF_POWER };
 static enum bias_fault bias_fault;
 static unsigned ana_writes, ana_commands, slave_writes;
 static bool model_trial, model_bit1, model_control;
@@ -200,6 +201,7 @@ static void writel(u32 value,void *addr)
         assert(!(value&S31_ANA_WR));
         ana[1]=value | (value==0x0866?0x00c10000:value==0x006a?0x005a0000:0x00a50000);
         if(ana_commands==1 && bias_fault==BIAS_LATE) now_us+=10001;
+        if(ana_commands==1 && bias_fault==BIAS_PERIF_POWER) pmu[0x208/4]^=BIT(31);
         if(ana_commands==1 && bias_fault==BIAS_ECHO) ana[1]^=1;
         if(ana_commands==1 && bias_fault==BIAS_BUSY) ana[1]|=S31_ANA_BUSY;
         if(ana_commands==2 && bias_fault==BIAS_REPEAT) ana[1]^=BIT(16);
@@ -252,7 +254,7 @@ static void reset(void)
     ana_writes=ana_commands=slave_writes=trial_fault_at=0;bias_fault=BIAS_OK;
     slave[0]=slave[1]=0x77;
     w.tgid=&tg;current=&tg;privileged=true;s31_icg_bench_fault=false;
-    p.worker_write=true;p.worker_bb_checked=false;p.worker_fe_off=true;p.worker_fe_stage=0;p.worker_freq=true;p.worker_freq_stage=0;ana_drift=false;p.worker_xtal=true;p.worker_xtal_checked=false;p.worker_rf=true;p.worker_rf_attempted=false;p.worker_clock=true;p.worker_clock_seen=false;p.worker_fe_clock=true;p.worker_fe_clock_attempted=false;p.worker_clock_pair=true;p.worker_data_attempted=false;p.worker_bb80_attempted=false;bb80=0x1234;bb_write_mask=U32_MAX;fe[0x400/4]=0;pmu[0x1c/4]=0x10000000;pmu[0x208/4]=0x40000000;ana[0x18/4]=0xe408;p.worker_rf_saved=0;fe[0x800/4]=0x100;p.xtal=40;lp[0x28/4]=39;
+    p.worker_write=true;p.worker_bb_checked=false;p.worker_fe_off=true;p.worker_fe_stage=0;p.worker_freq=true;p.worker_freq_stage=0;ana_drift=false;p.worker_xtal=true;p.worker_xtal_checked=false;p.worker_rf=true;p.worker_rf_attempted=false;p.worker_clock=true;p.worker_clock_seen=false;p.worker_fe_clock=true;p.worker_fe_clock_attempted=false;p.worker_clock_pair=true;p.worker_data_attempted=false;p.worker_bb80_attempted=false;bb80=0x1234;bb_write_mask=U32_MAX;fe[0x400/4]=0;pmu[0x1c/4]=0x10000000;pmu[0x208/4]=p.ana_power_expected=0x40000000;ana[0x18/4]=0xe408;p.worker_rf_saved=0;fe[0x800/4]=0x100;p.xtal=40;lp[0x28/4]=39;
     p.held_fe[0]=p.held_fe[1]=fe[0x1c/4]=fe[0x28/4]=0;p.held_fe[2]=fe[0x890/4]=0x00800050;
     sys[0x18/4]=0;s31_worker_backend=&p;s31_worker_owner=&w;
     reads=writes=checks=bad_check=bad_read=now_calls=expire_at=delay_calls=0;now=now_us=0;
@@ -545,12 +547,15 @@ int main(void)
         BIAS_ECHO, BIAS_BUSY, BIAS_LATE, BIAS_DEADLINE, BIAS_GRANT,
         BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_MARGIN,
     };
-    for(unsigned control=0;control<2;control++)
-    for(unsigned n=0;n<37+10*ARRAY_SIZE(bit1_faults);n++){
+    for(unsigned release=0;release<2;release++)
+    for(unsigned control=0;control<(release?1u:2u);control++)
+    for(unsigned n=0;n<(release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         static const u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
-        ready();x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
+        ready();
+        if(release)pmu[0x208/4]=p.ana_power_expected=0xc0000000;
+        x=0;assert(!call(S31_PHY_WORKER_CLEAR_BB,&x));
         for(unsigned j=0;j<2;j++){
             assert(!call(S31_PHY_WORKER_READ_FE,&x));x=stages[j];
             assert(!call(S31_PHY_WORKER_FORCE_FE,&x));
@@ -578,7 +583,11 @@ int main(void)
         ana[0x1c/4]=reference[6];ana[0x20/4]=reference[7];ana[0x2c/4]=reference[8];
 
         assert(call(S31_PHY_WORKER_BIAS_TEST,NULL)==-ENOTTY && !ana_writes);
-        if(n>=15){
+        if(release){
+            assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ENOTTY && !ana_writes);
+            assert(call(S31_PHY_WORKER_BIAS_CTRL,NULL)==-ENOTTY && !ana_writes);
+        }
+        if(!release && n>=15){
             p.worker_bias_test=true;
             assert(call(next,NULL)==-ENOTTY && !ana_writes);
             if(n>=34) {
@@ -626,6 +635,13 @@ int main(void)
         }else if(n==14){
             grant_lost=true;
             assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && !ana_writes);
+        }else if(release && n==15){
+            pmu[0x208/4]=0x40000000;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && !ana_writes);
+        }else if(release && n==16){
+            bias_fault=BIAS_PERIF_POWER;
+            assert(call(S31_PHY_WORKER_BIAS_READ,NULL)==-EIO && ana_writes==2);
+            assert(s31_icg_bench_fault && !w.bias_read_seen && !slave_writes);
         }else{
             assert(!call(S31_PHY_WORKER_BIAS_READ,NULL) && w.bias_read_seen);
             assert(ana_writes==9 && ana_commands==5 && writes==20);
@@ -735,6 +751,7 @@ int main(void)
         assert(pmu[0x1c/4]==0x5dc00000);
     }
     puts("S31_WORKER_BIAS_MODEL_PASS fixed read order, restoration and quarantine");
+    puts("S31_WORKER_BIAS_RELEASE_MODEL_PASS exact released PMU, wrong-state and mid-command drift refusal, no slave stores");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");
