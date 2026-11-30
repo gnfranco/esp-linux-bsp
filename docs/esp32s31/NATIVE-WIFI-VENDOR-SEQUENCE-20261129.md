@@ -715,3 +715,49 @@ Linux before defining mediated transition. No PMU writes or new flash
 performed in this audit. Preserve MPLL/PSRAM, SAR, and XTAL, and avoid
 unqualified WT trigger writes. Existing vendor BIAS physical PASS remains
 valid, but original timing and persistent calibration state not proven.
+
+## Physical official reference: RF power and SDM readiness
+
+ESP-IDF 08e0d30a, standalone official Wi-Fi init/start/stop/deinit.
+Wrapped phy_open_i2c_xpd_new only to sample before and after the
+original function; no added PMU or analog slave writes. Retained
+earlier BIAS and register_chipv7_phy instrumentation. Exact linkage
+verified in ELF (phy_rf_init calls wrapper at 0x400107de).
+Full calibration mode=2 result=0, one calibration, two BIAS calls,
+two RF power calls. No association or scan.
+
+| Sample | calibration entry | calibration return | wakeup entry | wakeup return |
+|---|---|---|---|---|
+| Time us | 164210 | 164329 | 366532 | 366549 |
+| Argument | 1 | 1 | 0 | 0 |
+| RF_PWC | 00000000 | ffff0000 | 00000000 | ffff0000 |
+| CLK_STATE0 | 91580002 | 91580002 | 91580002 | 91580002 |
+| CLK_STATE1/2 | ffffffff | ffffffff | ffffffff | ffffffff |
+| CLK_STATE3 | 33330000 | 33330000 | 33330000 | 33330000 |
+| HP clock power | 19c00000 | 19c00000 | 19c00000 | 19c00000 |
+| PERIF_I2C | c0000000 | c0000000 | c0000000 | c0000000 |
+| CTRL1 | 017f016a | 005b0063 | 017f016a | 005b0063 |
+| CONF1 | 00fffeff | 00ffffef | 00fff7ff | 00ffffef |
+| CONF2 | 0003fa04 | 0003fa04 | 0003fa04 | 0003fa04 |
+
+119us calibration branch, 17us wakeup branch. Last CTRL1 command
+latch indicates a completed SDM reg0 read of 0x5b; not an independent
+additional read. CLK_STATE0 bit28 set throughout snapshots; no proof
+of transient state during the call. WT register 0xf0 is not read as
+ordinary state. Linux must compare actual live power/clock state
+rather than copy IDF HP clock power or routing. Vendor final RF_PWC
+ffff0000 is physically observed, but not yet qualified in Linux.
+Source and capture validator: experiments/s31-native-radio/vendor-phy-oracle-rf-power.
+ELF SHA256 fcf82143d9a9e1a3e141dc61d6e954620867ec03ec2787cb2bb0cd5bf411dd2f,
+app d21dc61fbf79fe6a3edeaa40bbe7d50d373cf9e0e5d46a64c38fd2f34e590145.
+Original full-flash digest PASS, candidate spans verify PASS,
+reference validator PASS, exact rollback whole 16MiB digest PASS.
+Restored original Linux SMP, CramFS, Ethernet and USB HS 480 Mbps,
+UART_FREE, FINAL_STATUS=0. Orion private s31-phy-oracle-rf-power-20261130/bench:
+session 6f79ce602b8f1cdfd54933ff7d96f9204f3e2998fee574b8f4cfa0bb92484950;
+oracle 1fe2a7fd9252321008db44f1a2a1b27d891be1d1fddfa875422e50e936fd38b8;
+UART 708bbd8144d68cae16d61e266f75b4892ec2d4a105d67025d585d118add351e5;
+restored 9dbde4f88634b60d4cab0c02a6025da4145454c398f899d18fc2e2c34f625232.
+Next: Linux controlled RF_PWC baseline, SDM read/poll with exact
+selector and restoration, then qualified power transition. No blind
+WT replay. No production calibration or RF operation in Linux yet.
