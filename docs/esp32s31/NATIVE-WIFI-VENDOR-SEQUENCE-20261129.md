@@ -357,3 +357,35 @@ wifi-reserve-kbuild-01 remains 140M. Reuse this build, keep reference
 firmware/ROM on Orion, avoid duplicated SDK/toolchain/full flash dumps
 on linvora-dev. Review disk before building; do not clean unrelated
 service data or browser cache.
+
+## Isolated BBPLL master comparison candidate
+
+Linux a24f25929eec40cff2a81c0f39999ec8c53d195e.
+New default-off esp,phy-bb-m0 profile requires the released peripheral
+REGI2C PMU state and the restricted hold/analog owner; excludes runtime
+FE and worker operations. Compare two fixed BBPLL reg8 reads through
+master1 then master0 within a single grant. Only CONF2 bit9 changes
+(route 4->204->4); select BBPLL with prior qualified 0xff7d, restore
+selector 0x2d before switching or restoring route. Never reroute SAR
+or MPLL. No slave store, reserved bit26, vendor call or RF calibration.
+Track CTRL0 and CTRL1 read-result latches exactly across generations;
+do not replay a command latch to restore it. Require matching results,
+exact stable configuration, live grant and deadline checks; quarantine
+on uncertainty, with route attempted marker until restoration verified.
+Master0 timing/status predicate is deliberately strict until observed.
+
+Actual extracted-function model passes normal and ASan/UBSan: three
+cycles, 16 grant/drift boundaries (each tested separately), 32 expiry
+boundaries, 12 command faults and 13 admission faults. Legacy BBPLL
+and worker models pass. Strict checkpatch 0/0/0 after alignment fix.
+XIP build PASS, 4265676 bytes, SHA256
+f13f7e36dd20e5d5432162c3554c401e6b985715074ecf1f4492fbfb42a1d824.
+DTB 12017 bytes, SHA256
+fd18fdb0fc0c90b99f5d91a90828cda01d40e2059bc7eab7a3fe6f5569965b7a.
+DTB decoded: owner/hold/BBPLL comparison enabled; no worker profile.
+Reused wifi-reserve-kbuild-01, no new SDK/toolchain/build tree.
+Candidate build retained in runtime-bbpll-master-compare-01; disk 3.5G
+available. No physical test or flash write yet. Next use existing SPL
+and exact three-span recovery harness, with a hold-only test rather
+than worker application. Compare master0/master1 results and verify
+route/selector, lease expiry and full flash restoration.
