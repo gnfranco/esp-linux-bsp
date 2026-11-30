@@ -1032,3 +1032,31 @@ reused; kernel 4269772 bytes SHA256
 5f562182c0dc1fbc2e3efe08ef6ba4f99aeb69f3a416b31e414303e17c3b9bc0.
 DTB byte-identical to previous trial. Guard unchanged.
 Transport delta verified, 1067 lines. Physical trial pending.
+
+## Physical diagnostic: final BBPLL read deadline confirmed
+
+Linux 8e29832874b7, BSP d2ea96e, original/candidate 16 MiB
+flash digest PASS. Core0 BIAS 77/77, initial BBPLL 00c10866,
+RF_PWC baseline zero, clock words 91580002/ffffffff/ffffffff/ffff0000.
+The final BBPLL master1 read 0, command 00000866, reported
+stage=postcheck failed=read-deadline before=0077016a
+expected_result=00c10866 sampled=1 actual=00c20866
+pre/poll/post_us=6286/260/6106.
+Thus the combined 10ms deadline expired after a successful command
+echo and full postcheck. Total measured 12652us; only 260us in the
+poll phase, which also includes checks, not a pure hardware latency.
+Both results have documented LOCK/CAL_END set and overflow/underflow
+clear. Exact four-read agreement remains unqualified; no core1 test.
+Do not infer low nibble semantics from S3 alone.
+Next candidate should retain lease and resource verification, use a
+separate bounded hardware polling deadline and bounded overall
+final window, and accept documented functional health while logging
+individual unknown-nibble observations. Qualify changes separately.
+Owner pinned on refusal; original 16MiB flash restored exactly.
+SMP0-1, Ethernet, USB HS 480 Mbps and UART_FREE PASS; FINAL_STATUS=1.
+Private Orion s31-runtime-worker-rf-final-diagnostic-20261130:
+session f678c236f57d0733ccffbd336907f2ddb464bb8f1b3d067c47f8af3f6f93971e;
+UART 750f8c2553dbaf44470c3fda30f051a1677af97aa500756604a2ee220538af34;
+owner 5a73630867d290c3af61b00513b3d6812c9c4769ad6c5b55b616d8fdcf7bacc1;
+restored c4e1be3bc3773e2babb08f444abe2458a2605512e1664eae329c0cbed50ee1f3;
+restore verify 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c.
