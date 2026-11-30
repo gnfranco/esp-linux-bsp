@@ -413,3 +413,32 @@ refusal and invalid command completion. No new MMIO or relaxed predicate.
 Extracted model normal and ASan/UBSan PASS, strict checkpatch 0/0/0,
 XIP build PASS SHA256 cb0eaf4e4427116c91a02e0cc7bcc616b4f05b8c1ac013fb229c3e2cabe2cdbb.
 Same SPL/DTB, verified delta reconstructed on Orion. Disk 3.4G free.
+
+## Physical diagnosis of BBPLL selector status
+
+Linux c3b9608a7be17bfe8c184c7d85b99bb185d47b64.
+Diagnostic candidate 2426d2e2be69 failed in generation 1 before the
+first master0 command. Physical log at 17.467888 s:
+modem-bbpll-compare mismatch index=4 got=07000000 expected=06000000 route=00000204 cfg=0000ff7d.
+Index 4 is TIMING1 (+0x0c, I2C1_CONF); SDK defines bits31:24
+I2C_ANA_MST_I2C1_STATUS as RO and bits23:0 as R/W.
+Previously qualified bit24 changes on selection through master1;
+observed same bit on master0 route before command. Exact reason for
+status bit assertion is not documented. No other mismatch observed.
+No master0 slave read was issued. Route restoration unverified,
+owner pinned. Full flash rollback digest PASS, stable Linux SMP/eth0/USB,
+UART free, clean kernel log. FINAL_STATUS=1 describes candidate failure.
+Private Orion s31-runtime-bbpll-master-diagnostics-20261129:
+candidate UART 64d8498135f366a9f6ed1c042686b56eb60a471a357be96e4f28c724ce90e4a3;
+owner log e3f2a911200504fe2a6912c42e9f868bbfcf6c12ae543b9451b8489523881954;
+restored log e0a94be5b23b4a1b10b0c30f4663021713473c9686c9756165acd43652b79a8f.
+Extend existing bit24-only normalization to exact BBPLL selector
+0xff7d with exact route 0x204 as well as route 4. All other bits,
+configuration, grant, idle-state, deadline and latch checks unchanged.
+Model now reproduces observed selector status on both routes.
+496 independent non-exempt timing bit fault injections (31 x 16)
+and idle bit24 refusal PASS, normal and ASan/UBSan. Prior compare
+fault suite PASS; strict checkpatch 0/0/0. Kernel XIP build PASS,
+4265676 bytes, SHA256 e45c9d303625a287fede9ea90f94677d954cfe22183307764ba335267eff2fd3.
+No new RF operations or slave stores. Physical correction not yet tested.
+Reuse active Kbuild, 3.4G available.

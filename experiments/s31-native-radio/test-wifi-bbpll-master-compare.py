@@ -46,6 +46,7 @@ static struct runtime r;
 static struct s31_prepared_bench p={.b=&b,.runtime=&r};
 static unsigned writes,checks,lose,corrupt_at,cmd,bad_cmd,timeout_cmd,
                 mismatch_cmd,expire_at,time_calls,timeout;
+static unsigned timing_at,timing_bit;
 static u64 now;
 static const unsigned offsets[]={15,0,1,2,3,5,7,8,11};
 static const unsigned locations[]={7,1,1,7,8,7,0,0,7,8};
@@ -64,6 +65,7 @@ static int s31_prepared_ana_sample(struct s31_prepared_bench *x,u32 *out)
     if(++checks==lose)return -EIO;
     for(unsigned i=0;i<S31_ANA_OBS_COUNT;i++)out[i]=regs[offsets[i]];
     if(checks==corrupt_at)out[S31_ANA_OBS_ARB]^=1;
+    if(checks==timing_at)out[S31_ANA_OBS_TIMING1]^=BIT(timing_bit);
     return 0;
 }
 static void writel(u32 value,void *addr)
@@ -81,7 +83,7 @@ static void writel(u32 value,void *addr)
         if(cmd==timeout_cmd)timeout=1;
     }else{
         regs[off]=value;
-        if(off==7)regs[3]=value==0xff7d && regs[8]==4?0x07000000:0x06000000;
+        if(off==7)regs[3]=value==0xff7d?0x07000000:0x06000000;
     }
     if(off==8 && value==0x204)assert(p.bbpll_route_attempted);
 }
@@ -93,6 +95,7 @@ static void reset(void)
     memset(&p,0,sizeof(p));p.b=&b;p.runtime=&r;
     p.runtime_bbpll_m0=true;p.ana_power_expected=0xc0000000;
     writes=checks=lose=corrupt_at=cmd=bad_cmd=timeout_cmd=mismatch_cmd=expire_at=time_calls=timeout=0;
+    timing_at=timing_bit=0;
     now=0;r.deadline_ms=1000;
     regs[15]=S31_ANA_DATE_ID;regs[2]=0x07000000;regs[3]=0x06000000;
     regs[5]=0x40000001;regs[7]=0x2d;regs[8]=4;regs[11]=0x42;
@@ -120,6 +123,16 @@ int main(void)
         reset();corrupt_at=i;assert(s31_runtime_bbpll_compare(&p)==-EIO);
         assert(!p.bbpll_compare_latch[0] && !p.bbpll_compare_latch[1]);
     }
+    for(unsigned i=1;i<=total_checks;i++){
+        for(unsigned bit=0;bit<32;bit++){
+            if(bit==24)continue;
+            reset();timing_at=i;timing_bit=bit;
+            assert(s31_runtime_bbpll_compare(&p)==-EIO);
+        }
+    }
+    reset();timing_at=1;timing_bit=24;
+    assert(s31_runtime_bbpll_compare(&p)==-EIO && !writes);
+    puts("BBPLL_TIMING_NEGATIVE_PASS all 31 non-exempt bits at every boundary; idle bit24 refused");
     for(unsigned i=1;i<=total_time;i++){
         reset();expire_at=i;assert(s31_runtime_bbpll_compare(&p)==-EIO);
         assert(!p.bbpll_compare_latch[0] && !p.bbpll_compare_latch[1]);
