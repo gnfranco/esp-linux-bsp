@@ -233,3 +233,35 @@ Evidence private Orion s31-phy-oracle-wifi-multi-20261129/bench.
 UART SHA256 7dbee1ca3349b31712777baf2ff8c5b321a33bce26d265b6c6cce27367f2a949.
 Session SHA256 82777e7ab89b00d4c329c4ffa55602f0181301c9651d43ecb978061c637a2701.
 Restored log SHA256 5f693e2eea6b52c047a9e3d2d90f58b628420bb7dfaa85bb3e1ef2b3fd0dcab5.
+
+## SPL peripheral REGI2C reset-release experiment
+
+U-Boot base 7c053400864fbe0e8479a5ab6cebfa57441e906c;
+experimental commit 02feb59eb16673a8c4b811bdb9f10b21b63be0ec,
+branch experiment/s31-spl-perif-regi2c. Default-off Kconfig option
+S31_SPL_PERIF_REGI2C_RELEASE. At the end of spl_board_init, after
+existing PSRAM and clock setup, accept PMU+0x208 only at 0x40000000
+or 0xc0000000; set bit31 only when held reset and already powered.
+Never assert reset, change PLLs, write analog slaves, or touch RF.
+Unexpected value skips operation; exact readback logged. This is a
+limited boot-time experiment, not full SDK pmu_init or SAR qualification.
+Build PASS using original GCC 14.1.1 toolchain/config plus opt-in.
+SPL image 39232 bytes SHA256
+846aa459efe2a33e9f4e4a09b0a986f8c57739def0f2334dae1286155a2466d4.
+ROM header DIO/80MHz/16MiB, entry 0x2f040000, checksum/hash valid.
+First preflight failed on relative backup path before any flash write;
+corrected absolute path, verified baseline and candidate whole flash.
+Only 0x2000..0xbfff (40 KiB) modified, original remainder preserved.
+Physical marker S31-PERIF-REGI2C PASS before=40000000 after=c0000000.
+Stable Linux boot with both harts, CramFS ro, eth0, USB media and DMA
+alignment markers PASS. No RF calibration or Linux driver modifications.
+Rollback original SPL span and full 16 MiB digest PASS; runtime PASS,
+UART_FREE, FINAL_STATUS=0. One boot, no exhaustive peripheral regression.
+Private evidence Orion s31-spl-perif-regi2c-20261129/bench:
+session SHA256 a545d97f0f33f096c6d7b502d3df694109e4c4a391fbe790eb98bbec4ef4886e;
+candidate UART SHA256 94d3d64b217637cad0c8647b27ea0bb31b780f06acb7c34719d71a856a735e28;
+restored UART SHA256 fda9a7bc60f5dd81509a4b1af781ad21219fae2ebf651d089b01d15c77d20961.
+Next gate: observe PMU+0x208 during Linux boot and prepared grant with
+experimental SPL. Existing strict 0x40000000 predicates must not be
+silently weakened; use isolated profile with exact expected handoff,
+verify SAR/LP/PAU invariants and run read-only BIAS control first.
