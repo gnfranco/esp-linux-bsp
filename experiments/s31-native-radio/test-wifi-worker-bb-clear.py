@@ -163,7 +163,8 @@ static void writel(u32 value,void *addr)
         if(model_bit1 && ana_writes==5) expected=model_control?0x0177016a:0x017f016a;
         assert(value==expected);
         if(p.worker_bias_m0_test && (value&S31_ANA_WR))
-            assert(p.worker_bias_m0_store_pending && slave[0]==0x77 && slave[1]==0x77);
+            assert(p.worker_bias_m0_store_pending && slave[0]==0x77 &&
+                   slave[1]==(model_bit1 && slave_writes && !model_control?0x7f:0x77));
         if(model_bit1 && (value&S31_ANA_WR))
             assert(p.worker_bias_bit1_attempted && slave[0]==0x77 &&
                    slave[1]==(slave_writes && !model_control?0x7f:0x77));
@@ -319,7 +320,7 @@ static void test_bias_profiles(void)
     const char *conflicts[]={
         S31_RUNTIME_BIAS_M0_DT, S31_RUNTIME_BBPLL_M0_DT, S31_RUNTIME_BIAS_READ_DT,
         S31_RUNTIME_BIAS_REL_DT, S31_RUNTIME_BIAS_TEST_DT, S31_RUNTIME_BIAS_BIT1_DT,
-        S31_RUNTIME_BIAS_CTRL_DT,
+        S31_RUNTIME_BIAS_CTRL_DT, S31_RUNTIME_BIAS_M0_BIT_DT,
     };
     system_state=SYSTEM_SCHEDULING;
     assert(!s31_check_profile(&dev,&claims));
@@ -342,11 +343,17 @@ static void test_bias_profiles(void)
     assert(!s31_worker_register(&claims,&np) && s31_worker_registered);
     assert(p.worker_bias_read && p.worker_bias_test && p.worker_bias_m0_test);
     assert(!p.worker_bias_bit1 && !p.worker_bias_ctrl);
+    np.flags[0]=S31_RUNTIME_BIAS_M0_BIT_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_bias_read && p.worker_bias_test && p.worker_bias_m0_test && p.worker_bias_bit1 && !p.worker_bias_ctrl);
+    np.flags[26]=S31_RUNTIME_BIAS_M0_TEST_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL && s31_worker_register(&claims,&np)==-EINVAL);
+    np.flags[26]=NULL;
     np.flags[0]=S31_RUNTIME_BIAS_M0_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_bias_read && !p.worker_bias_test && !p.worker_bias_m0_test);
     system_state=SYSTEM_RUNNING;
-    puts("S31_WORKER_BIAS_M0_PROFILE_MODEL_PASS 7 conflicts, 7 missing prerequisites, dedicated owner, released PMU, and read-only profile");
+    puts("S31_WORKER_BIAS_M0_PROFILE_MODEL_PASS 8 conflicts, 7 missing prerequisites, dedicated owner, released PMU, and read-only profile");
 }
 int main(void)
 {
@@ -631,9 +638,9 @@ int main(void)
         BIAS_ECHO, BIAS_BUSY, BIAS_LATE, BIAS_DEADLINE, BIAS_GRANT,
         BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_MARGIN,
     };
-    for(unsigned release=0;release<4;release++)
+    for(unsigned release=0;release<5;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -701,6 +708,55 @@ int main(void)
             --w.generation;
         }
 
+        if(release==4){
+            p.worker_bias_m0_test=p.worker_bias_test=p.worker_bias_bit1=true;
+            assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EINVAL && !ana_writes);
+            assert(call(S31_PHY_WORKER_BIAS_CTRL,NULL)==-ENOTTY && !ana_writes);
+            assert(!call(S31_PHY_WORKER_BIAS_READ,NULL) && w.bias_read_seen);
+            assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EINVAL && ana_commands==5);
+            model_trial=true;ana_writes=ana_commands=0;
+            assert(!call(S31_PHY_WORKER_BIAS_TEST,NULL) && w.bias_test_seen);
+            assert(slave_writes==2 && !p.worker_bias_m0_store_pending);
+            model_bit1=true;ana_writes=ana_commands=slave_writes=0;
+            unsigned stop=0;
+            if(n>=1 && n<=15){
+                trial_fault_at=stop=n;bias_fault=BIAS_GRANT;
+            }else if(n==16){
+                trial_fault_at=stop=5;bias_fault=BIAS_MASTER0_DRIFT;
+            }else if(n==17){
+                trial_fault_at=stop=10;bias_fault=BIAS_MASTER0_DRIFT;
+            }else if(n==18){
+                trial_fault_at=stop=15;bias_fault=BIAS_BBPLL;
+            }else if(n==19){
+                slave[1]=0x76;stop=3;
+            }else if(n==20){
+                now=r.deadline_ms-160;
+                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-ESTALE && !ana_writes);
+                now=0;
+            }else if(n==21){
+                trial_fault_at=stop=5;bias_fault=BIAS_ECHO;
+            }
+            if(n && n!=20){
+                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EIO);
+                assert(s31_icg_bench_fault && !w.bias_bit1_seen && ana_commands==stop);
+                assert(slave_writes==(unsigned)(stop>=5)+(unsigned)(stop>=10));
+                assert(p.worker_bias_bit1_attempted==(stop>=5));
+                assert(p.worker_bias_m0_store_pending==(stop>=5));
+                assert(!memcmp(p.held_ana,reference,sizeof(reference)));
+                unsigned stopped=writes;
+                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EIO);
+                now=r.deadline_ms;s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+            }else{
+                assert(!call(S31_PHY_WORKER_BIAS_BIT1,NULL) && w.bias_bit1_seen);
+                assert(ana_commands==15 && ana_writes==19 && slave_writes==2);
+                assert(slave[0]==0x77 && slave[1]==0x77);
+                assert(!p.worker_bias_m0_store_pending && !p.worker_bias_bit1_attempted);
+                assert(!memcmp(p.held_ana,reference,sizeof(reference)));
+                assert(call(S31_PHY_WORKER_BIAS_BIT1,NULL)==-EALREADY && ana_writes==19);
+            }
+            continue;
+        }
         if(release==3){
             p.worker_bias_m0_test=p.worker_bias_test=true;
             assert(call(S31_PHY_WORKER_BIAS_TEST,NULL)==-EINVAL && !ana_writes);
@@ -934,6 +990,7 @@ int main(void)
     puts("S31_WORKER_BIAS_RELEASE_MODEL_PASS exact released PMU, wrong-state and mid-command drift refusal, no slave stores");
     puts("S31_WORKER_BIAS_M0_MODEL_PASS exact dual latches, pre/mid-read drift and final data refusal, no slave stores");
     puts("S31_WORKER_BIAS_M0_TEST_MODEL_PASS dual latches, fixed stores, 32 fault and deadline cases including grant loss after each command, quarantine and no replay");
+    puts("S31_WORKER_BIAS_M0_BIT_MODEL_PASS fixed changed-value/inverse, 21 fault/deadline cases and prerequisite enforcement");
     puts("S31_WORKER_BIAS_TEST_MODEL_PASS baseline, both fixed stores, independent readback and quarantine");
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     puts("S31_WORKER_BIAS_CONTROL_MODEL_PASS unchanged reg1, identical full checks and quarantine");

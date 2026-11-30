@@ -579,3 +579,26 @@ Idempotence does not prove a changed value reaches the analog slave.
 Next gate: review the earlier failed bit1 experiment and design a
 separate opt-in, diagnostic changed-value test using the combined
 validated contract; verify readback and exact inverse, no blind replay.
+
+## Combined reversible BIAS changed-value candidate
+
+Linux 4fff57b40db89675195d3ae0bf6c4d207a74eac4.
+Separate default-off esp,phy-bias-m0-bit profile admits existing
+BIAS_READ, BIAS_TEST, then BIAS_BIT1 in that exact order. Historical
+BIT1 ioctl name denotes reg1 test; actual changed data bit is bit3
+(0x77 -> 0x7f -> 0x77), only reg1. No BIAS_CTRL or other profile
+combination. Reuses physically qualified dual-master BBPLL, released
+PMU, exact latch, fixed command and full verification contract.
+Both pending-store and change-attempt flags remain set on uncertainty;
+no blind replay or inverse if live preconditions fail.
+Model PASS normal and ASan/UBSan, 21 new fault/deadline cases including
+grant loss after each of 15 commands, wrong baseline, master0 drift
+and wrong final latch; 8 conflicts, 7 missing prerequisites, prior
+profiles pass. Strict checkpatch 0/0/0. Kernel XIP build PASS 4265676
+bytes SHA256 09f9d0a3df60fa56c118b19f009f49912a9f356f714482825f85b5eafb41a4fe.
+DTB 12274 bytes SHA256 5533d317ef251774c995fcf5c6cfefd1706dc6351bc08cf71f94854f20eb9e53.
+Guard SHA256 8aad70e194f131e55ccaa2b4cd29f9704b6e83f5bdf5008acefba52ddd4c4e30,
+RF_EXECUTION_ALLOWED=false. Reused active Kbuild, 3.4 GiB available.
+Physical trial not yet qualified. On failure retain evidence, verify
+full flash recovery and independent post-reset BIAS readback before
+any further changed-value trial.
