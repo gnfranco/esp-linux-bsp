@@ -550,3 +550,32 @@ DTB 12275 bytes SHA256 db23038bc60df7d865f4fb636e343e3c0f07c47169eb9ddacc292dcda
 Guard SHA256 eee567d27065a2f9f17d3f64a4213253dad5c060cdfd399a5987076f7b9dd062,
 byte-identical to prior qualified BIAS_TEST guard, RF_EXECUTION_ALLOWED=false.
 Reuse active Kbuild, 3.4G available. Physical candidate not yet tested.
+
+## Physical qualification: combined dual-master BBPLL and idempotent BIAS
+
+Linux 477f6bf507dc, BSP e1c55ab. Candidate, SPL, DTB and guard hashes
+verified on Orion. Original and candidate whole-flash digest PASS.
+Three generations dual-master BBPLL comparison PASS (12 fixed reads).
+Master0=master1=00c20866, route=4, selector=2d in all three.
+The BBPLL low data nibble differs from previous boot (c1->c2);
+both latch values match exactly within this experiment and satisfy
+documented LOCK/END set, OVF/UDF clear predicate.
+Both worker harts completed BIAS_READ then BIAS_TEST, including
+four fixed stores total (0x77 to each of reg0 and reg1 on each hart),
+independent double readbacks of both bytes after each store, and
+exact final BBPLL latch. No changed-value BIAS store or calibration.
+Dwell 1101/1124/1017 ms, cumulative SAR checks 8738/17409/17945.
+Owner, FE/clock pair, handoff restoration and clean detach PASS.
+PREPARED_OWNER_BENCH_RC=0, kernel log screen no matches.
+Exact three-span rollback and whole 16 MiB flash digest PASS.
+Restored original Linux SMP, eth0, USB 30322688 sectors at 480 Mbit/s.
+UART_FREE, FINAL_STATUS=0. No new build tree; 3.4 GiB available.
+Private Orion s31-runtime-worker-bias-m0-control-20261130 evidence:
+session cb65e561fc24618f5340dc6031facecc0551809bdb068e36c637b9bcb6b780a4;
+candidate UART 292da14c903c296456e57c29466a188a2ac039cca0aa1231ea144fed48a8948e;
+owner b159a9970e41fd96c6c0046e3ddee059d407bad2df1ccc5181ddb8e0451dc44b;
+restored d127483cedbe80db529be27bb276fd5d1d15eeb5abf0d88a49149f8fd1509e4e.
+Idempotence does not prove a changed value reaches the analog slave.
+Next gate: review the earlier failed bit1 experiment and design a
+separate opt-in, diagnostic changed-value test using the combined
+validated contract; verify readback and exact inverse, no blind replay.
