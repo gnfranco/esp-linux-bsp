@@ -144,3 +144,29 @@ contain a captured phy_i2c_writeReg entry/body. The symbol map identifies
 0x2f8012f4 but the actual ROM implementation remains unverified.
 The official SDK reference snapshots are still required to establish
 vendor PMU/clock context. No guard relaxation or changed-value trial.
+
+## First physical vendor reference trial
+
+The original harness creation call succeeded on unchanged retry. No
+security configuration modified. Orion bench scripts passed syntax;
+all five baseline slots plus both exact previous rollback spans matched
+full backup. Three reference flash images passed verification. Official
+ESP-IDF 08e0d30a booted both cores; phy_version reported
+100,dd4c590,Jul 14 2026,10:33:03. After S31_ORACLE_BEGIN and the
+PHY version line the chip reset: HP_SYS_HP_WDT1_RESET, Core0 saved PC
+0x2f827466, Core1 saved PC 0x400023ce. Second initialization observed;
+capture aborted. No completed snapshots. Cause unknown; neither vendor
+library nor wrappers nor prerequisite setup can yet be excluded.
+Next: symbolize Core1 PC against exact ELF, locate Core0 ROM PC from
+qualified ROM mapping, compare uninstrumented official Wi-Fi init and
+instrumented reference. No disabling watchdog or blind BIAS retry.
+Candidate rc=1. Prefix restored, entire 16 MiB flash digest verified
+against full-backup.bin; stable Linux SMP/eth0 and USB boot confirmed,
+kernel log screen zero matches, UART free. FINAL_STATUS=1 describes
+candidate failure, not recovery. Evidence private on Orion under
+s31-phy-oracle-20261129/bench. oracle.uart SHA256
+c177ab7f760f16a07ffa56089b20433ce2df9793ee3e98bcb04d99a381ad67fa;
+session.log SHA256
+7b4b4099f9f3fff1a3faebf2c2552e4b338dfa8c9efd46748525a841a3914f8e;
+restored.log SHA256
+df0dd3a990aa75d79cdc99922a9ffe7ea8a42e53b117588b4cc4f55e201b9bcb.
