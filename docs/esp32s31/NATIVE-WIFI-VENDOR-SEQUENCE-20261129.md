@@ -1,0 +1,114 @@
+# Vendor sequence audit and reference firmware (build-only)
+
+Baseline Linux f9b21f4c2ad087a41c4ea714855006bc00192e61;
+BSP 2590ae54cf89d7dc04a85a3a46bc5ec85b749f05.
+Physical control passed on both harts; changed-value trial remains failed.
+Follow-up is deliberately offline; no new board writes, no altered guard.
+
+## Source and clock contract
+
+Pinned local Espressif SDK sources correspond to IDF 08e0d30a74ad0bfd5a34933142b80f45619ee410.
+Relevant official paths:
+- components/esp_hal_regi2c/esp32s31/include/hal/regi2c_ctrl_ll.h:
+  clock enable and check use MODEM_LPCON.clk_conf.clk_i2c_mst_en.
+- components/soc/esp32s31/include/modem/modem_lpcon_reg.h:
+  MODEM_LPCON_CLK_CONF_REG = base + 0x18; CLK_I2C_MST_EN = BIT(2).
+  Modem LPCON base 0x2010f000. Force-on register is distinct at +0x1c.
+- modem_syscon_reg.h: CLK_CONF +0x04 bit12 selects 160 MHz for I2C.
+- components/esp_phy/esp32s31/include/phy_init_deps.h:
+  PHY_INIT_MODEM_CLOCK_REQUIRED_BITS = 0x0038e5ff.
+- components/esp_hw_support/periph_ctrl.c and modem/modem_clock.c:
+  phy_module_has_clock_bits tests mask via PERIPH_PHY_MODULE, which reads
+  MODEM_SYSCON CLK_CONF1 (+0x14).
+- components/esp_hal_regi2c/esp32s31/regi2c_impl.c:
+  route via CONF2 and slave selector, poll BUSY before and after each
+  command; no explicit write delay in this HAL. This is not proof that
+  ROM phy_i2c_writeReg has exactly the same implementation.
+
+Linux drivers/soc/esp32s31-wifi-irq.c s31_prepared_check_hw already
+checks LPCON+0x18 == 4 (line 1084), including the exact root gate.
+s31_prepared_verify requires S31_CAL_CLK1_BASE=0x0038e5ff plus
+BT BB/APB bits, and S31_CAL_CLK0_BASE=0x00201002 plus SEC_APB;
+the base includes the 160MHz I2C selector. The last physical control
+logged lp_clk=0x4. Root gate and vendor required clock mask are thus
+already represented by the checked contract. Missing root gate is
+not the leading hypothesis given these observations. No duplicate gate
+write or extra observation needed; do not infer actual electrical state
+from digital readback alone.
+
+## Static vendor sequence
+
+Linux experiment libphy.a SHA256
+116c7c3a55e2ddfd7937edad2667b5d64717f1967519a0201ca6354246f0b1a2.
+New vendor-sequence-manifest.py extracts ordered R_RISCV_CALL sites for
+register_chipv7_phy, phy_rf_init, phy_bias_reg_set, phy_open_i2c_xpd_new.
+Real archive verification PASS: 22/26/2/2 sites; 52 total.
+Private manifest SHA256
+8699d3205ed8daf57ad11632fff105d9520fed4a63f157a0300e5d812987f9c5.
+Location: linvora-dev deps/s31-research/wifi-first-20261127/vendor-sequence-audit-01.
+Static sites are not a dynamic trace; branches may skip sites.
+
+Observed first-init path: register_chipv7_phy -> force TX/RX off,
+frequency reset/disable, I2C master reset, parameters/XTAL/version,
+phy_rf_init, phy_bb_init. RF prefix call sites in phy_rf_init:
+0x06 phy_open_fe_bb_clk
+0x10 phy_bbpll_cal (argument 1; ECO0 ROM body captured earlier sets
+BBPLL mode at 0x2010f818; not proof of completed calibration)
+0x1a phy_bias_reg_set
+0x24 phy_open_i2c_xpd_new
+0x2e ets_delay_us (10us)
+then PBUS clear, I2C clock select, BBPLL set, ADC rate, I2C master
+register init, power detector, FE, temperature/RC and RFPLL routines.
+
+phy_bias_reg_set has two calls to ROM phy_i2c_writeReg, first slave
+0x6a, host=1, reg0, value 0xaf, then reg1=0x7f. No explicit delay
+between them in this function. Actual ROM write routine behavior and
+analog bit semantics still unknown. A single reg1 modification is not
+the vendor sequence. phy_open_i2c_xpd_new touches PMU+0x184 and
++0xf0 and contains a 100us delay, then accesses PMU+0x208; this is
+a later step, not an instruction to write these registers on Linux.
+Earlier ECO0 ROM open_fe_bb_clk writes PMU+0x1c OR 0x0040000f;
+SDK PMU_HP_ACTIVE_HP_CK_POWER_REG defines XPD_BB_I2C bit22,
+low nibble reserved. Current 0x5dc00000 has bit22 set, low nibble
+unqualified. Do not replay reserved bits without a contract.
+
+## Official ESP-IDF reference build
+
+Project: experiments/s31-native-radio/vendor-phy-oracle.
+Reused existing SDK and compiler on Orion (no duplicate large install
+on linvora-dev, ~3 GB free). SDK 08e0d30a, actual SDK libphy.a hash
+37a56eb83a54cf4378c121ff131befbc10a4490347ffe36317d66d95483578e7,
+different from Linux archive. Linked reference bias function nevertheless
+has identical two observed values/order and the same ROM call address
+0x2f8012f4. Compare versions explicitly before extrapolating.
+Built target esp32s31 with --preview. Official configuration selects
+esp_phy_enable -> esp_phy_load_cal_and_init -> register_chipv7_phy.
+Second build disables calibration NVS storage, selects full calibration
+by SDK code path, no scan/association. Link disassembly confirms
+both entry and bias wrappers call the actual vendor routines, and
+esp_phy_load_cal_and_init calls the wrapped entry, phy_rf_init calls
+the wrapped bias function. No load/store cal-data NVS calls in entry
+path. Four snapshots include timestamps, LP/SYS gates, PMU words,
+and gated controller/FE observations. Wrapper reads may perturb timing.
+No claim of RF silence, slave readback, or physical calibration yet.
+
+Build status 0, ORACLE_LINK_AND_CONFIG_PASS. App 208192 bytes.
+Binary SHA256 9dc89267b03b5f5b076a94ca86881fca63c1240df5d16df9881d5e006f4fde3d.
+ELF SHA256 e5a914c0fd39e00f9d56407726a24463b6178cb95807af31dccf904f246f4349.
+Bootloader SHA256 a24c8e81f85d9890a6d5031005312eecb8abba2c8b15943fb69f48aff7a74964.
+Partition table SHA256 7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820.
+Private artifacts Orion ~/source/build/s31-phy-oracle-20261129.
+Sources hashes identical across hosts. No flash or hardware calibration
+executed; stable Linux image retained, UART free.
+
+## Next gate
+
+Before a single reference hardware run, prepare backup and verify rollback
+for ALL firmware regions (IDF writes 0x2000, 0x8000, 0x10000; previous
+Linux two-span rollback is insufficient), or use a separate equivalent
+board. Capture four snapshots and compare PMU/clocks before vendor bias,
+after both vendor stores, and after full calibration. If version difference
+could matter, reproduce with matching supported SDK/library before drawing
+conclusions. Consider ROM write routine body and vendor context before
+another changed-value Linux trial. Keep PAU/LP/SAR ownership and existing
+RF guard intact; no PMU reserved write or M-mode broker implementation yet.
