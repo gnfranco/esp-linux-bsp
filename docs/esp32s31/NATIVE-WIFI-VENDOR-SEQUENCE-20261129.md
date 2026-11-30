@@ -602,3 +602,31 @@ RF_EXECUTION_ALLOWED=false. Reused active Kbuild, 3.4 GiB available.
 Physical trial not yet qualified. On failure retain evidence, verify
 full flash recovery and independent post-reset BIAS readback before
 any further changed-value trial.
+
+## Physical qualification: reversible BIAS changed-value transition
+
+Linux 4fff57b40db8, BSP 393f7cc. Exact candidate, SPL, DTB and guard
+hashes verified on Orion. Original and candidate whole-flash digest PASS.
+Three generations dual-master BBPLL comparison PASS (12 fixed reads),
+master0=master1=00c20866, route=4, selector=2d in all three.
+Both worker harts completed BIAS_READ, BIAS_TEST and BIAS_BIT1.
+Reg0 stayed 77; independent repeated reg1 reads verified 77->7f->77.
+Final BBPLL latch matched the qualified dual-master reference exactly.
+Dwell 1118/1115/1018 ms, cumulative SAR checks 12863/25659/26195.
+Owner, FE/clock pair, handoff restoration and clean detach PASS.
+PREPARED_OWNER_BENCH_RC=0, kernel log screen no matches.
+Exact three-span rollback and full 16 MiB flash digest PASS.
+Restored original Linux SMP, eth0, USB block 30322688 sectors at
+480 Mbit/s. UART_FREE, FINAL_STATUS=0.
+Private Orion s31-runtime-worker-bias-m0-bit-20261130 evidence:
+session 776ab3ce0e753b2cedf8c51979dec57e5aa5c006afac1450bbcaf2b0e0a21513;
+candidate UART 4f7163e0adfdfbd702746fd28df1e528809b0ec8c67774bbe6daa3fe18dc5c0e;
+owner 04c7d50cb44fa0ce3d83e669fb779fcba6ef983f2265a5f3ae7c80ec5f0fa1c6;
+restored 4b831d3d46e080a0f41cd748eafef77183149f818533776f53bdf2d06f3c1409.
+Changed-value analog access is now physically established. This does
+not prove complete vendor BIAS initialization, nor isolate which
+difference caused the earlier failure. No RF calibration or scan yet.
+Next prioritize the actual vendor calibration path: compare existing
+guarded phy_rf_init prefix and official successful reference; determine
+remaining entry/callback/resource prerequisites, then execute bounded
+vendor sequence rather than repeat qualified BIAS tests.
