@@ -204,3 +204,32 @@ dd3b8ecbf6cc91fed704dad4f838205b61a1ad2b5f166256e7933f55faa1ca6c.
 Session SHA256 553c5d9638de7bdb60e7adc4fa2bceae1344b15b883564eb00416a1d7fa0cdbb.
 Next: bounded multi-call trace, distinguish call inside register_chipv7_phy
 from later calls, compare first calibrated values and route/selector to Linux.
+
+## Qualified multi-call reference
+
+App 782224 bytes, SHA256 06105e0272e13d3a365673252254689895466bfd5190a1b427b553e42a432d40.
+ELF SHA256 86e6d9085d08c23cac1a058efd078a35d7ff5c9fdc384790be58957ffdcca6ef.
+Bounded trace preserves up to four BIAS pairs; two expected and observed.
+Official API init/start/stop/deinit PASS, calibration mode=2, result=0,
+validator six snapshots PASS, watchdog enabled. Caller 0x40010602
+symbolizes to phy_rf_init; caller 0x2f003826 to phy_wakeup_init.
+First bias 164193..164206 us (13 us), within calibration 164112..225405
+us (61.293 ms). Second bias 367298..367318 us (20 us), outside calibration.
+All six snapshots LP=7 CLK0=10201002 CLK1=003be7ff PMU1C=19c00000.
+First pair PMU208=c0000000, CTRL0=00000000, CTRL1=01070561 -> 017f016a,
+CONF1=00fffeff, CONF2=00000004 -> 0003fa04, FE400=04188100,
+FE800=0f07a2d8. Return PMU208=c0000000, CTRL0=012f0669,
+CTRL1=005b0063 CONF1=00ffffef CONF2=0003fa04 FE400=0418e100.
+Second pair PMU208=80000000 CTRL0=012f0669 CTRL1=0177016a -> 017f016a,
+CONF1=00fffff7 CONF2=0003fa04 FE400=0418e100 FE800=0f07a2d8.
+Compare to Linux qualified analog grant PMU208=40000000, PMU1C=5dc00000,
+selector=0x2d/0xffbd and route=4. Do not copy entire vendor register words:
+other clients, clocks and PMU state differ. Next audit documented power
+fields and vendor routing callback; preserve SAR/LP/PAU/SMP ownership.
+Both bias results are command latches, not independent slave readback.
+No Linux RF calibration/scan yet. Full flash 16MiB digest PASS; restored
+Linux both harts, eth0, USB, kernel log clean and UART free, FINAL_STATUS=0.
+Evidence private Orion s31-phy-oracle-wifi-multi-20261129/bench.
+UART SHA256 7dbee1ca3349b31712777baf2ff8c5b321a33bce26d265b6c6cce27367f2a949.
+Session SHA256 82777e7ab89b00d4c329c4ffa55602f0181301c9651d43ecb978061c637a2701.
+Restored log SHA256 5f693e2eea6b52c047a9e3d2d90f58b628420bb7dfaa85bb3e1ef2b3fd0dcab5.

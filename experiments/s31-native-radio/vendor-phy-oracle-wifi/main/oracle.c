@@ -24,7 +24,15 @@ typedef struct {
     unsigned valid;
 } sample_t;
 
-static sample_t before, after, bias_before, bias_after;
+#define BIAS_CAPACITY 4U
+typedef struct {
+    sample_t before, after;
+    uintptr_t caller;
+    unsigned in_cal;
+} bias_pair_t;
+static sample_t before, after;
+static bias_pair_t bias[BIAS_CAPACITY];
+static unsigned in_cal;
 static unsigned calls, bias_calls;
 static int result, mode;
 
@@ -62,7 +70,9 @@ int __wrap_register_chipv7_phy(const esp_phy_init_data_t *init,
     ++calls;
     mode = calmode;
     sample(&before);
+    in_cal = 1;
     result = __real_register_chipv7_phy(init, cal, calmode);
+    in_cal = 0;
     sample(&after);
     return result;
 }
@@ -76,10 +86,15 @@ extern uint32_t __real_phy_bias_reg_set(uint32_t arg);
 uint32_t __wrap_phy_bias_reg_set(uint32_t arg)
 {
     uint32_t ret;
-    ++bias_calls;
-    sample(&bias_before);
+    unsigned slot = __atomic_fetch_add(&bias_calls, 1, __ATOMIC_RELAXED);
+    if (slot < BIAS_CAPACITY) {
+        bias[slot].caller = (uintptr_t)__builtin_return_address(0);
+        bias[slot].in_cal = in_cal;
+        sample(&bias[slot].before);
+    }
     ret = __real_phy_bias_reg_set(arg);
-    sample(&bias_after);
+    if (slot < BIAS_CAPACITY)
+        sample(&bias[slot].after);
     return ret;
 }
 
@@ -115,8 +130,15 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_deinit());
     puts("S31_WIFI_STOP_DEINIT_PASS");
     dump("entry", &before);
-    dump("bias-entry", &bias_before);
-    dump("bias-return", &bias_after);
     dump("return", &after);
+    for (unsigned j = 0; j < bias_calls && j < BIAS_CAPACITY; ++j) {
+        char label[32];
+        printf("S31_BIAS_CALL idx=%u in_cal=%u caller=%08" PRIxPTR "\n",
+               j + 1, bias[j].in_cal, bias[j].caller);
+        snprintf(label, sizeof(label), "bias-entry-%u", j + 1);
+        dump(label, &bias[j].before);
+        snprintf(label, sizeof(label), "bias-return-%u", j + 1);
+        dump(label, &bias[j].after);
+    }
     printf("S31_ORACLE_END calls=%u bias_calls=%u mode=%d result=%d\n", calls, bias_calls, mode, result);
 }
