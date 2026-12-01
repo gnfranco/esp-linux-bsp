@@ -20,3 +20,7 @@ Physical partial PWDET/FE passed on 2026-12-01 (13 stores, all endpoint words, f
 
 R05/R07 follow-up is the default-off [analog prerequisite inventory](NATIVE-WIFI-ANALOG-INVENTORY-20261201.md).
 It extends the qualified partial endpoint with guarded FE, TSENS clock/reset and SAR2 control snapshots and live ANA context. Orion acquisition and the targeted vendor calltrace are pending. First passive beacon remains the target.
+
+R10 — TSENS raw-active checkpoint passed physically (8/8 settled raw 0x7a vs reset0x80, READY0). Host marker passed, original wrapper returned1 due obsolete marker grep; original evidence preserved. Restore digest/runtime passed. Later qualify READY semantics, IDF oracle time series, thermal response, eFuse calibration and supported live shutdown. See NATIVE-WIFI-TSENS-MEASURE-20261201.md. R07 RC/filter/RFPLL remain open; R10 is not a blocker for v0 functional progress.
+
+Published Linux TSENS checkpoint: 8a1d80d413bea1b039642c41fbd6f46d5e5930f1.

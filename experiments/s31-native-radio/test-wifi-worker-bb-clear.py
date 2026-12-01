@@ -41,6 +41,8 @@ typedef long long s64;
 #define S31_PMU_CLK_STATE0 0x1c8
 #define GENMASK(h,l) ((UINT32_MAX << (l)) & (UINT32_MAX >> (31-(h))))
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
 #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
 #define msecs_to_jiffies(ms) (ms)
 #define lockdep_assert_held(m) assert(*(m))
@@ -128,6 +130,27 @@ enum {
     TSENS_DRIFT=TSENS_GRANT+3, TSENS_PHASE=TSENS_DRIFT+3,
     TSENS_LEASE, TSENS_CASE_COUNT
 };
+#define MEASURE_BANK_READS (3+4+5+5+8*5)
+enum {
+    MEASURE_BASELINE=1, MEASURE_STABLE, MEASURE_RAW_CHANGE, MEASURE_READY_HIGH,
+    MEASURE_READY_BASELINE, MEASURE_EXTREME, MEASURE_MIXED_EXTREME,
+    MEASURE_ONE_QUALIFIED, MEASURE_MASK_CLEAR, MEASURE_OTHER_WAKE_CONFIG,
+    MEASURE_HART, MEASURE_POWERED, MEASURE_READ_DRIFT, MEASURE_WAKE_ACTIVE,
+    MEASURE_SAMPLE_ACTIVE, MEASURE_RATE_DRIFT, MEASURE_MASK_DRIFT, MEASURE_LP_DRIFT,
+    MEASURE_LATCH, MEASURE_LEASE, MEASURE_DEADLINE,
+    MEASURE_DROP, MEASURE_GRANT=MEASURE_DROP+6,
+    MEASURE_PRE_READ=MEASURE_GRANT+6, MEASURE_POST_READ=MEASURE_PRE_READ+8,
+    MEASURE_BANK_GRANT=MEASURE_POST_READ+8,
+    MEASURE_CASE_COUNT=MEASURE_BANK_GRANT+MEASURE_BANK_READS
+};
+static unsigned measure_case, measure_stores, measure_reads, measure_logs;
+static unsigned measure_sleeps, measure_samples, measure_bank_reads;
+static u32 measure_bank[0x2c/4];
+#define measure_ctrl measure_bank[0]
+#define measure_int measure_bank[0x10/4]
+#define measure_clk measure_bank[0x18/4]
+#define measure_wake measure_bank[0x24/4]
+#define measure_rate measure_bank[0x28/4]
 static unsigned tsens_case, tsens_setup, tsens_commands, tsens_logs;
 static u32 tsens_data;
 static bool tsens_busy;
@@ -197,7 +220,7 @@ struct s31_runtime {
     struct s31_prepared_session session;
     u64 deadline_ms, serviced_ms, started_ms;
 };
-struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri; unsigned sar_checks;};
+struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 struct s31_prepared_bench {
@@ -307,6 +330,62 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "S31_TSENS_CONTINUOUS_RESET_REQUIRED ",
+                 sizeof("S31_TSENS_CONTINUOUS_RESET_REQUIRED ")-1)) {
+        char line[512], outcome[16];
+        unsigned count, baseline, low, high, changed, qualified, ready, edge;
+        unsigned ctrl, clk, wake, int_ena, rate, samples[8];
+        unsigned actual_low=255, actual_high=0, actual_changed=0, actual_qualified=0;
+        unsigned actual_ready=0, actual_edge=0;
+        long long elapsed;
+        int end=0;
+        va_list args;
+
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(sscanf(line,
+                      "S31_TSENS_CONTINUOUS_RESET_REQUIRED generation=1 outcome=%15s "
+                      "count=%u baseline_raw=%x min=%x max=%x changed=%u qualified=%u "
+                      "ready_high=%u ready_edge=%u elapsed_us=%lld ctrl=%x clk=%x wake=%x "
+                      "int_ena=%x rate=%u samples=%x,%x,%x,%x,%x,%x,%x,%x%n",
+                      outcome,&count,&baseline,&low,&high,&changed,&qualified,&ready,
+                      &edge,&elapsed,&ctrl,&clk,&wake,&int_ena,&rate,&samples[0],&samples[1],
+                      &samples[2],&samples[3],&samples[4],&samples[5],&samples[6],
+                      &samples[7],&end)==23);
+        assert(line[end]=='\n' && !line[end+1]);
+        assert(count==8 && baseline==0x5a && elapsed>=7300 && elapsed<400000);
+        assert(ctrl==0x00c18400 && clk==0x00800201 && wake==(measure_wake & ~BIT(29)));
+        assert(int_ena==BIT(4) && rate==20);
+        for (unsigned i=0;i<8;i++) {
+            unsigned raw=samples[i] & 0xff;
+
+            assert((samples[i] & ~0x1ffu)==ctrl);
+            if (raw<actual_low)
+                actual_low=raw;
+            if (raw>actual_high)
+                actual_high=raw;
+            actual_changed+=raw!=baseline;
+            actual_qualified+=raw!=baseline && raw && raw!=255;
+            actual_ready+=!!(samples[i] & BIT(8));
+            if (i && (samples[i] & BIT(8)) && !(samples[i-1] & BIT(8)))
+                actual_edge=1;
+        }
+        assert(low==actual_low && high==actual_high && changed==actual_changed);
+        assert(qualified==actual_qualified && ready==actual_ready && edge==actual_edge);
+        bool active=measure_case==MEASURE_STABLE || measure_case==MEASURE_RAW_CHANGE ||
+                    measure_case==MEASURE_READY_HIGH || measure_case==MEASURE_MASK_CLEAR ||
+                    measure_case==MEASURE_OTHER_WAKE_CONFIG;
+        assert(!strcmp(outcome,active ? "raw-active" : "inconclusive"));
+        assert(ready==(measure_case==MEASURE_READY_HIGH ? 8 :
+                      measure_case==MEASURE_RAW_CHANGE || measure_case==MEASURE_READY_BASELINE ? 4 : 0));
+        assert(edge==(measure_case==MEASURE_RAW_CHANGE || measure_case==MEASURE_READY_BASELINE));
+        if (measure_case==MEASURE_MIXED_EXTREME)
+            assert(qualified==7 && high==255);
+        if (measure_case==MEASURE_ONE_QUALIFIED)
+            assert(qualified==1);
+        ++measure_logs;
+    }
     if (!strncmp(fmt, "S31_TSENS_DAC_RESET_REQUIRED ",
                  sizeof("S31_TSENS_DAC_RESET_REQUIRED ")-1)) {
         char line[256];
@@ -314,7 +393,8 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
-        assert(strstr(line,tsens_case==TSENS_NOOP ?
+        assert(strstr(line,measure_case ? "old=2f result=2f changed=0 commands=1" :
+                      tsens_case==TSENS_NOOP ?
                       "old=af result=af changed=0 commands=1" :
                       "old=a2 result=af changed=1 commands=3"));
         ++tsens_logs;
@@ -459,6 +539,8 @@ static ktime_t ktime_get(void){return now_us;}
 static ktime_t ktime_add_us(ktime_t t,u64 us){return t+us;}
 static s64 ktime_us_delta(ktime_t later,ktime_t earlier){return (s64)later-(s64)earlier;}
 static int ktime_compare(ktime_t a,ktime_t b){return (a>b)-(a<b);}
+static bool ktime_before(ktime_t a,ktime_t b){return a<b;}
+static bool cpu_online(unsigned cpu){return cpu==0 || measure_case!=MEASURE_HART;}
 static bool capable(int cap) {return cap==CAP_SYS_RAWIO && privileged;}
 static struct pid *task_tgid(struct pid *task) {return task;}
 static void mutex_lock(int *m){assert(!*m);*m=1;}
@@ -539,6 +621,53 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+if (addr==&measure_ctrl || addr==&measure_clk || addr==&measure_int ||
+    addr==&measure_wake || addr==&measure_rate) {
+    unsigned read=measure_bank_reads++;
+
+    if (measure_case==MEASURE_BANK_GRANT+read)
+        grant_lost=true;
+}
+if (addr==&measure_ctrl) {
+    unsigned reads=++measure_reads, raw=0x77, status=0;
+    unsigned sample;
+
+    assert(measure_case && measure_stores>=4 && model_tsens_clk==BIT(30));
+    if (measure_case==MEASURE_POWERED)
+        return measure_ctrl | BIT(22);
+    if (measure_case==MEASURE_READ_DRIFT && reads==2)
+        return measure_ctrl ^ BIT(12);
+    if (!measure_sleeps)
+        return measure_ctrl;
+    assert(measure_samples<measure_sleeps);
+    assert(!grant_lost || measure_case>=MEASURE_BANK_GRANT);
+    sample=measure_samples++;
+    if (measure_case==MEASURE_POST_READ+sample)
+        grant_lost=true;
+    if (measure_case==MEASURE_BASELINE || measure_case==MEASURE_READY_BASELINE ||
+        (measure_case==MEASURE_ONE_QUALIFIED && sample))
+        raw=0x5a;
+    if (measure_case==MEASURE_RAW_CHANGE)
+        raw+=sample%2;
+    if (measure_case==MEASURE_READY_HIGH ||
+        ((measure_case==MEASURE_RAW_CHANGE || measure_case==MEASURE_READY_BASELINE) && sample>=4))
+        status=BIT(8);
+    if (measure_case==MEASURE_EXTREME)
+        raw=sample%2 ? 0xff : 0;
+    if (measure_case==MEASURE_MIXED_EXTREME && sample==7)
+        raw=0xff;
+    return (measure_ctrl & ~0x1ffu) | status | raw;
+}
+if (addr==&measure_clk || addr==&measure_int || addr==&measure_wake ||
+    addr==&measure_rate) {
+    if (addr==&measure_rate && measure_case==MEASURE_RATE_DRIFT && measure_sleeps==3)
+        return measure_rate+1;
+    if (addr==&measure_int && measure_case==MEASURE_MASK_DRIFT && measure_sleeps==3)
+        return measure_int | BIT(0);
+    if (addr==&measure_wake && measure_case==MEASURE_OTHER_WAKE_CONFIG && measure_sleeps%2)
+        return measure_wake ^ BIT(29);
+    return *(u32 *)addr;
+}
 if (addr==ana && tsens_busy)
     return ana[0] | S31_ANA_BUSY;
 if (addr==&model_tsens_clk)
@@ -716,6 +845,39 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (addr==&model_tsens_clk || addr==&measure_ctrl || addr==&measure_clk ||
+        addr==&measure_int || addr==&measure_wake || addr==&measure_rate) {
+        static u32 *const regs[]={
+            &model_tsens_clk,&model_tsens_clk,&model_tsens_clk,
+            &measure_clk,&measure_int,&measure_ctrl
+        };
+        static const u32 steps[]={
+            BIT(30),BIT(30)|BIT(31),BIT(30),0x00800201,BIT(4),0x00c18400
+        };
+        unsigned step=measure_stores++;
+        unsigned expected=step;
+
+        if (measure_case==MEASURE_MASK_CLEAR && step>=4)
+            expected++;
+        assert(measure_case && expected<ARRAY_SIZE(steps));
+        assert(addr==regs[expected] && value==steps[expected]);
+        assert(!grant_lost && !sys[0x18/4]);
+        assert(master_stores==2 && partial_stores==13 && tsens_commands==1);
+        assert(ana[0]==0x002f0669 && ana[0x1c/4]==0xf7ff && ana[0x20/4]==0x2004);
+        assert(fe[0x448/4]==0x16100003 && pmu[0x208/4]==0xc0000000);
+        if (addr==&measure_ctrl)
+            assert(measure_int==BIT(4) && !(measure_wake & BIT(30)) && measure_rate==20);
+        ++writes;
+        if (measure_case!=MEASURE_DROP+step)
+            *(u32 *)addr=value | (addr==&measure_ctrl ? measure_ctrl & 0x1ffu : 0);
+        if (measure_case==MEASURE_GRANT+step)
+            grant_lost=true;
+        if (measure_case==MEASURE_LATCH && step==2)
+            ana[0]^=BIT(16);
+        if (measure_case==MEASURE_LEASE && step==3)
+            now=r.deadline_ms;
+        return;
+    }
     if (p.worker_master_trial && addr==ana+0x18/4) {
         ++master_stores;
         assert(master_stores<=2 && p.worker_master_stores==master_stores);
@@ -1233,6 +1395,20 @@ static void udelay(unsigned usec){
 }
 static void usleep_range(unsigned min,unsigned max)
 {
+    if (measure_case && measure_stores>=5 && min>=300) {
+        unsigned sample=measure_sleeps++;
+
+        assert(sample<8);
+        assert(sample ? min==1000 && max==1100 : min==300 && max==400);
+        now_us+=min;
+        if (measure_case==MEASURE_PRE_READ+sample)
+            grant_lost=true;
+        if (measure_case==MEASURE_LP_DRIFT && sample==2)
+            model_tsens_clk|=BIT(31);
+        if (measure_case==MEASURE_DEADLINE && sample==2)
+            now_us+=400000;
+        return;
+    }
     assert(p.worker_rf_pwr && min==100 && max==150 && !pmu[0x184/4]);
     rf_dwelled=true;
     now_us+=min;
@@ -1288,6 +1464,9 @@ static void reset(void)
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
     p.worker_analog_inventory=p.worker_tsens_dac=false;
     tsens_case=tsens_setup=tsens_commands=tsens_logs=0;
+    measure_case=measure_stores=measure_reads=measure_logs=0;
+    measure_sleeps=measure_samples=measure_bank_reads=0;
+    b.tsens=NULL;
     tsens_busy=false;
     tsens_data=0xa2;
     analog_case=analog_reads=analog_logs=0;
@@ -1333,7 +1512,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[39]; };
+struct device_node { const char *flags[40]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1467,6 +1646,15 @@ static void test_bias_profiles(void)
     np.flags[38]=S31_RUNTIME_TSENS_DAC_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_tsens_dac && s31_worker_rf_window_ms(&p)==1250);
+    np.flags[39]=S31_RUNTIME_TSENS_MEASURE_DT;
+    assert(!s31_check_profile(&dev,&claims));
+    b.tsens=&measure_ctrl;
+    assert(s31_worker_rf_window_ms(&p)==1920);
+    b.tsens=NULL;
+    np.flags[38]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[39]=NULL;
+    np.flags[38]=S31_RUNTIME_TSENS_DAC_DT;
     np.flags[37]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[38]=NULL;
@@ -1814,7 +2002,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+TSENS_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1927,6 +2115,11 @@ int main(void)
                                                     analog_case=partial_case-PARTIAL_CASE_COUNT+1;
                                                     if (analog_case>=ANALOG_CASE_COUNT) {
                                                         tsens_case=analog_case-ANALOG_CASE_COUNT+1;
+                                                        if (tsens_case>=TSENS_CASE_COUNT) {
+                                                            measure_case=tsens_case-TSENS_CASE_COUNT+1;
+                                                            tsens_case=TSENS_NOOP;
+                                                            b.tsens=&measure_ctrl;
+                                                        }
                                                         analog_case=ANALOG_OK;
                                                         p.worker_tsens_dac=true;
                                                     }
@@ -1968,7 +2161,7 @@ int main(void)
                                 now=2300-980;
                         }
                         p.worker_sw_timing=true;
-                        r.deadline_ms=tsens_case?3100:partial_case?2700:2300;
+                        r.deadline_ms=measure_case?4000:tsens_case?3100:partial_case?2700:2300;
                         ana[0x24/4]=ana[0x28/4]=0x42;
                         p.held_ana[S31_ANA_OBS_SW0]=p.held_ana[S31_ANA_OBS_SW1]=0x42;
                     }
@@ -2035,7 +2228,63 @@ int main(void)
                 if (tsens_case==TSENS_NOOP)
                     tsens_data=0xaf;
             }
+            if (measure_case) {
+                tsens_data=0x2f;
+                measure_ctrl=0x0081905a;
+                if (measure_case==MEASURE_SAMPLE_ACTIVE)
+                    measure_ctrl|=BIT(9);
+                measure_clk=0x00800200;
+                measure_int=BIT(4) | (measure_case==MEASURE_MASK_CLEAR ? 0 : BIT(0));
+                measure_rate=20;
+                measure_wake=BIT(29)|(0xffu<<14);
+                if (measure_case==MEASURE_WAKE_ACTIVE)
+                    measure_wake|=BIT(30);
+                if (measure_case==MEASURE_OTHER_WAKE_CONFIG)
+                    measure_wake=BIT(31)|BIT(29)|(0x71u<<14)|0x2a;
+            }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (measure_case) {
+                bool success=measure_case<MEASURE_HART;
+                unsigned stopped=writes;
+                unsigned attempts=measure_case==MEASURE_MASK_CLEAR ? 5 : 6;
+
+                if (measure_case==MEASURE_HART)
+                    attempts=0;
+                if (measure_case==MEASURE_LATCH)
+                    attempts=3;
+                if (measure_case==MEASURE_POWERED || measure_case==MEASURE_READ_DRIFT ||
+                    measure_case==MEASURE_WAKE_ACTIVE || measure_case==MEASURE_SAMPLE_ACTIVE ||
+                    measure_case==MEASURE_LEASE)
+                    attempts=4;
+                if (measure_case>=MEASURE_DROP && measure_case<MEASURE_PRE_READ)
+                    attempts=1+(measure_case-MEASURE_DROP)%6;
+                if (success) {
+                    unsigned bank_reads=MEASURE_BANK_READS;
+
+                    if (measure_case==MEASURE_MASK_CLEAR)
+                        bank_reads-=5;
+                    assert(measure_samples==8 && measure_sleeps==8 && measure_bank_reads==bank_reads);
+                }
+                if (measure_case>=MEASURE_BANK_GRANT) {
+                    unsigned read=measure_case-MEASURE_BANK_GRANT;
+
+                    attempts=read<2 ? 3 : read<12 ? 4 : read<17 ? 5 : 6;
+                    assert(grant_lost && measure_bank_reads>read);
+                }
+                if (measure_case>=MEASURE_PRE_READ && measure_case<MEASURE_POST_READ)
+                    assert(measure_samples==measure_case-MEASURE_PRE_READ);
+                if (measure_case>=MEASURE_POST_READ && measure_case<MEASURE_BANK_GRANT)
+                    assert(measure_samples==measure_case-MEASURE_POST_READ+1);
+                assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(measure_stores==attempts && measure_logs==success);
+                assert(master_logs==success && tsens_logs==1 && s31_icg_bench_fault);
+                assert(tsens_setup==2 && tsens_commands==1 && tsens_data==0x2f);
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+                continue;
+            }
             if (tsens_case) {
                 bool success=tsens_case==TSENS_OK || tsens_case==TSENS_NOOP;
                 unsigned expected_commands=3, stopped=writes;
@@ -2798,6 +3047,7 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_TSENS_CONTINUOUS_MODEL_PASS %u cases\n", MEASURE_CASE_COUNT-1);
     printf("S31_WORKER_TSENS_DAC_MODEL_PASS %u cases\n", TSENS_CASE_COUNT-1);
     printf("S31_WORKER_ANALOG_INVENTORY_MODEL_PASS %u cases\n", ANALOG_CASE_COUNT-1);
     printf("S31_WORKER_PWDET_FE_PARTIAL_MODEL_PASS %u cases\n", PARTIAL_CASE_COUNT-1);
