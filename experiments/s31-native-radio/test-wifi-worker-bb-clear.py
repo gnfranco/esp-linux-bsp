@@ -197,6 +197,67 @@ static void setup_filter(unsigned scenario)
     }
 }
 
+enum {
+    RFPLL_ALL_CODES=32, RFPLL_HIGH=RFPLL_ALL_CODES, RFPLL_HIGH_EDGE, RFPLL_LAST,
+    RFPLL_TIMEOUT, RFPLL_STALE, RFPLL_INIT_READBACK, RFPLL_FINAL_READBACK,
+    RFPLL_ROUTE_DRIFT, RFPLL_SELECTOR_DRIFT, RFPLL_SIBLING_DRIFT, RFPLL_GRANT,
+    RFPLL_OWNER, RFPLL_TSENS, RFPLL_HART, RFPLL_CMD_LATE, RFPLL_PHASE_LATE,
+    RFPLL_RESTORE, RFPLL_ENDPOINT, RFPLL_SHORT, RFPLL_FILTER_FAIL, RFPLL_CASE_COUNT
+};
+static const u8 rfpll_derived[]={9,10,11,12,13,14,16,17,18,19,20,21,23,24,25,26,
+                                27,28,30,31,31,31,31,31,31,31,31,31,31,31,31,31};
+static unsigned rfpll_case, rfpll_commands, rfpll_expected, rfpll_selects, rfpll_logs;
+static unsigned rfpll_polls, rfpll_observed, rfpll_code, rfpll_poll_start;
+static u32 rfpll_sequence[87];
+static u8 rfpll_status[32], rfpll_init[6], rfpll_saved, rfpll_baseline, rfpll_final;
+static u8 rfpll_bank[22];
+static bool rfpll_busy, rfpll_waited;
+
+static void rfpll_expect_store(unsigned reg, u8 value)
+{
+    u32 read=(reg<<8) | 0x62;
+
+    rfpll_sequence[rfpll_expected++]=0x1000000 | ((u32)value<<16) | read;
+    rfpll_sequence[rfpll_expected++]=read;
+}
+
+static void setup_rfpll(unsigned scenario)
+{
+    const unsigned regs[]={0,4,15,11,21,13};
+    const u8 init[]={0x68,0xa8,scenario%2 ? 0xf3 : 0x30,0x44,0x08,0x0a};
+    unsigned samples=scenario==RFPLL_TIMEOUT || scenario==RFPLL_LAST ? 32 :
+        scenario<RFPLL_ALL_CODES || scenario==RFPLL_HIGH_EDGE ? 2 : 1;
+
+    rfpll_case=scenario;
+    rfpll_code=scenario<RFPLL_ALL_CODES ? scenario : 23;
+    rfpll_baseline=scenario==RFPLL_HIGH || scenario==RFPLL_HIGH_EDGE ?
+        0x80 | rfpll_code : 0x1c;
+    rfpll_saved=rfpll_bank[15]=init[2];
+    rfpll_final=(rfpll_saved&0x80) | 0x60 | rfpll_derived[rfpll_code];
+    memcpy(rfpll_init,init,sizeof(init));
+    rfpll_sequence[rfpll_expected++]=0x0f62;
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++)
+        rfpll_expect_store(regs[i],init[i]);
+    rfpll_sequence[rfpll_expected++]=0x0e62;
+    rfpll_expect_store(15,rfpll_saved&0xbf);
+    rfpll_expect_store(15,rfpll_saved&0x9f);
+    rfpll_expect_store(15,(rfpll_saved&0x9f)|0x20);
+    rfpll_poll_start=rfpll_expected;
+    rfpll_polls=samples;
+    for (unsigned i=0;i<samples;i++) {
+        if (i)
+            rfpll_sequence[rfpll_expected++]=0x0f62;
+        rfpll_sequence[rfpll_expected++]=0x0e62;
+        rfpll_status[i]=i%32;
+    }
+    if (scenario!=RFPLL_TIMEOUT) {
+        rfpll_status[samples-1]=0x80 | rfpll_code;
+        rfpll_expect_store(15,rfpll_saved|0x60);
+        rfpll_expect_store(15,rfpll_final);
+    }
+    assert(rfpll_expected<=ARRAY_SIZE(rfpll_sequence));
+}
+
 static unsigned measure_case, measure_stores, measure_reads, measure_logs;
 static unsigned measure_sleeps, measure_samples, measure_bank_reads;
 static u32 measure_bank[0x2c/4];
@@ -287,7 +348,7 @@ struct s31_prepared_bench {
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
-    bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter;
+    bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll;
     unsigned worker_pwdet_fe_stores;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
@@ -431,6 +492,57 @@ static void mock_dev_info(const char *fmt, ...)
         assert(va_arg(args,u32)==(0x0f67u | ((u32)filter_values[17]<<16)));
         va_end(args);
         ++filter_logs;
+        if (p.worker_rfpll && rfpll_case==RFPLL_ENDPOINT)
+            ana[1]^=BIT(16);
+    }
+    if (!strncmp(fmt, "S31_RFPLL_CHGP_RESET_REQUIRED ",
+                 sizeof("S31_RFPLL_CHGP_RESET_REQUIRED ")-1)) {
+        bool success=rfpll_case<=RFPLL_LAST;
+        bool timeout=rfpll_case==RFPLL_TIMEOUT || rfpll_case==RFPLL_PHASE_LATE;
+        va_list args;
+
+        assert(p.worker_rfpll && filter_logs==1 && !master_logs);
+        va_start(args,fmt);
+        assert(va_arg(args,u64)==1);
+        assert(!strcmp(va_arg(args,const char *),
+                       success ? "chgp-complete" : timeout ? "timeout" : "refused"));
+        (void)va_arg(args,const char *);
+        assert(va_arg(args,int)==(rfpll_commands > 1 ? rfpll_saved : 0));
+        assert(va_arg(args,int)==6);
+        const u8 *init_readback=va_arg(args,u8 *);
+
+        if (success || timeout || rfpll_case==RFPLL_FINAL_READBACK)
+            assert(!memcmp(init_readback,rfpll_init,6));
+        unsigned baseline=va_arg(args,int);
+        unsigned polls=va_arg(args,unsigned);
+
+        assert(va_arg(args,int)==(int)polls);
+        assert(!memcmp(va_arg(args,u8 *),rfpll_status,polls));
+        assert(va_arg(args,int)==((success || rfpll_case==RFPLL_FINAL_READBACK ||
+                                 rfpll_case==RFPLL_RESTORE) && rfpll_case!=RFPLL_HIGH));
+        unsigned raw=va_arg(args,int);
+        int done=va_arg(args,int), code=va_arg(args,int);
+        unsigned derived=va_arg(args,int), final=va_arg(args,int);
+        unsigned commands=va_arg(args,unsigned);
+        s64 elapsed=va_arg(args,s64);
+
+        assert(commands==rfpll_commands);
+        if (success || timeout) {
+            assert(baseline==rfpll_baseline && polls==rfpll_observed);
+            assert(raw==(polls ? rfpll_status[polls-1] : 0));
+            assert(done==success && code==(int)(raw&31));
+            assert(derived==(success ? rfpll_derived[rfpll_code] : 0));
+            assert(final==(success ? rfpll_final : (rfpll_saved&0x9f)|0x20));
+            assert(elapsed>=20);
+        }
+        if (success) {
+            assert(va_arg(args,u32)==0x2004);
+            assert(va_arg(args,u32)==0xf7ff);
+            assert(va_arg(args,u32)==0x002f0669);
+            assert(va_arg(args,u32)==(0x0f62u | ((u32)rfpll_final<<16)));
+        }
+        va_end(args);
+        ++rfpll_logs;
     }
     if (!strncmp(fmt, "S31_TSENS_CONTINUOUS_RESET_REQUIRED ",
                  sizeof("S31_TSENS_CONTINUOUS_RESET_REQUIRED ")-1)) {
@@ -772,6 +884,22 @@ if (addr==&measure_clk || addr==&measure_int || addr==&measure_wake ||
         return measure_wake ^ BIT(29);
     return *(u32 *)addr;
 }
+if (rfpll_busy && addr==ana+1) {
+    rfpll_busy=false;
+    if (rfpll_commands==1) {
+        switch (rfpll_case) {
+        case RFPLL_ROUTE_DRIFT: ana[S31_ANA_CONF2/4]^=BIT(7); break;
+        case RFPLL_SELECTOR_DRIFT: ana[S31_ANA_CONF1/4]^=BIT(2); break;
+        case RFPLL_SIBLING_DRIFT: ana[0]^=1; break;
+        case RFPLL_GRANT: grant_lost=true; break;
+        case RFPLL_OWNER: s31_owner_dev=NULL; break;
+        case RFPLL_TSENS: measure_ctrl^=BIT(22); break;
+        case RFPLL_HART: rc_hart_lost=true; break;
+        case RFPLL_CMD_LATE: now_us+=10000; break;
+        }
+    }
+    return ana[1] | S31_ANA_BUSY;
+}
 if (filter_busy && addr==ana+1) {
     filter_busy=false;
     if (filter_commands==1) {
@@ -1044,6 +1172,46 @@ static void writel(u32 value,void *addr)
             fe[0x448/4]^=1;
         if (master_case==MASTER_ROUTE_SECOND && master_stores==2)
             ana[0x20/4]^=1;
+        return;
+    }
+    if (p.worker_rfpll && filter_logs) {
+        static const u32 selectors[]={0xffff,0xffdf,0xffff,0xf7ff};
+        unsigned reg=(value>>8)&255;
+
+        ++writes;
+        assert(!grant_lost && !sys[0x18/4] && model_tsens_clk==BIT(30));
+        assert(ana[0]==0x002f0669 && ana[S31_ANA_CONF2/4]==0x2004);
+        if (addr==ana+S31_ANA_CONF1/4) {
+            assert(rfpll_selects<ARRAY_SIZE(selectors));
+            assert(value==selectors[rfpll_selects++]);
+            assert(rfpll_commands==(rfpll_selects<=2 ? 0 : rfpll_expected));
+            if (rfpll_case!=RFPLL_RESTORE || rfpll_selects!=4)
+                *(u32 *)addr=value;
+            return;
+        }
+
+        assert(addr==ana+1 && ana[S31_ANA_CONF1/4]==0xffdf && rfpll_selects==2);
+        assert(rfpll_commands<rfpll_expected);
+        assert(value==rfpll_sequence[rfpll_commands++]);
+        if (value&BIT(24)) {
+            if (!(rfpll_case==RFPLL_INIT_READBACK && rfpll_commands==2) &&
+                !(rfpll_case==RFPLL_FINAL_READBACK && rfpll_commands==rfpll_expected-1))
+                rfpll_bank[reg]=(value>>16)&255;
+            ana[1]=value;
+        } else if (reg==14) {
+            u8 status=rfpll_baseline;
+
+            if (rfpll_commands>rfpll_poll_start) {
+                assert(rfpll_waited && rfpll_observed<rfpll_polls);
+                status=rfpll_status[rfpll_observed++];
+                if (rfpll_case==RFPLL_STALE)
+                    return;
+            }
+            ana[1]=value | ((u32)status<<16);
+        } else {
+            ana[1]=value | ((u32)rfpll_bank[reg]<<16);
+        }
+        rfpll_busy=true;
         return;
     }
     if (p.worker_filter && rc_logs) {
@@ -1629,6 +1797,13 @@ static void usleep_range(unsigned min,unsigned max)
             now_us+=400000;
         return;
     }
+    if (p.worker_rfpll && filter_logs) {
+        assert(min==20 && max==30 && !rfpll_waited);
+        assert(rfpll_commands==rfpll_poll_start && (rfpll_bank[15]&0x60)==0x20);
+        rfpll_waited=true;
+        now_us+=rfpll_case==RFPLL_PHASE_LATE ? 5000000 : min;
+        return;
+    }
     if (rc_case && measure_logs) {
         assert(min==100 && max==150 && !rc_waited && (rc_regs[19]&3)==3);
         rc_waited=true;
@@ -1689,7 +1864,11 @@ static void reset(void)
     p.worker_master_trial=false;
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
     p.worker_analog_inventory=p.worker_tsens_dac=false;
-    p.worker_rc=p.worker_filter=false;
+    p.worker_rc=p.worker_filter=p.worker_rfpll=false;
+    rfpll_case=rfpll_commands=rfpll_expected=rfpll_selects=rfpll_logs=0;
+    rfpll_observed=0;
+    rfpll_busy=rfpll_waited=false;
+    memset(rfpll_bank,0,sizeof(rfpll_bank));
     filter_case=filter_commands=filter_expected_count=filter_selects=filter_logs=filter_changed=0;
     filter_busy=false;
     s31_owner_dev=p.dev=NULL;
@@ -1749,7 +1928,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[42]; };
+struct device_node { const char *flags[43]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1893,6 +2072,14 @@ static void test_bias_profiles(void)
     np.flags[41]=S31_RUNTIME_FILTER_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_filter && s31_worker_rf_window_ms(&p)==7920);
+    np.flags[42]=S31_RUNTIME_RFPLL_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rfpll && s31_worker_rf_window_ms(&p)==12920);
+    np.flags[41]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[41]=S31_RUNTIME_FILTER_DT;
+    np.flags[42]=NULL;
+    assert(!s31_worker_register(&claims,&np) && !p.worker_rfpll);
     np.flags[40]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[40]=S31_RUNTIME_RC_DT;
@@ -2281,10 +2468,11 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
+        bool rfpll=filter && scenario>=rf_through_rc+FILTER_CASE_COUNT;
         unsigned n=filter ? rf_through_rc-(RC_CASE_COUNT-1) : scenario;
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
@@ -2461,9 +2649,16 @@ int main(void)
                         p.worker_sw_timing=true;
                         r.deadline_ms=rc_case ? (rc_case==RC_LEASE_SHORT ? 4000 : 5500) : measure_case?4000:tsens_case?3100:partial_case?2700:2300;
                         if (filter) {
-                            setup_filter(scenario-rf_through_rc);
+                            setup_filter(rfpll ? 29 : scenario-rf_through_rc);
                             p.worker_filter=true;
                             r.deadline_ms=filter_case==FILTER_SHORT ? 7920 : 10000;
+                            if (rfpll) {
+                                setup_rfpll(scenario-rf_through_rc-FILTER_CASE_COUNT);
+                                p.worker_rfpll=true;
+                                r.deadline_ms=rfpll_case==RFPLL_SHORT ? 12920 : 15000;
+                                if (rfpll_case==RFPLL_FILTER_FAIL)
+                                    filter_case=FILTER_READBACK;
+                            }
                             if (filter_case==FILTER_INCONCLUSIVE)
                                 measure_case=MEASURE_READY_BASELINE;
                         }
@@ -2548,6 +2743,43 @@ int main(void)
                     measure_wake=BIT(31)|BIT(29)|(0x71u<<14)|0x2a;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (rfpll) {
+                bool success=rfpll_case<=RFPLL_LAST;
+                unsigned stopped=writes;
+                unsigned commands=rfpll_expected;
+
+                if (rfpll_case==RFPLL_SHORT) {
+                    assert(rc==-ESTALE && !filter_commands && !rc_logs && !master_logs);
+                    assert(!rfpll_commands && !rfpll_logs && !p.worker_master_stores);
+                    assert(!s31_icg_bench_fault && r.session.lease.phase==S31_CAL_PREPARED);
+                    continue;
+                }
+                if (rfpll_case==RFPLL_ENDPOINT || rfpll_case==RFPLL_FILTER_FAIL)
+                    commands=0;
+                else if (rfpll_case>=RFPLL_ROUTE_DRIFT && rfpll_case<=RFPLL_CMD_LATE)
+                    commands=1;
+                else if (rfpll_case==RFPLL_INIT_READBACK)
+                    commands=3;
+                else if (rfpll_case==RFPLL_STALE || rfpll_case==RFPLL_PHASE_LATE)
+                    commands=rfpll_poll_start+(rfpll_case==RFPLL_STALE);
+                assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(master_logs==success && rfpll_commands==commands);
+                assert(filter_logs==(rfpll_case!=RFPLL_FILTER_FAIL));
+                assert(rfpll_logs==filter_logs);
+                if (success)
+                    assert(rfpll_bank[15]==rfpll_final && rfpll_observed==rfpll_polls &&
+                           ana[S31_ANA_CONF1/4]==0xf7ff && ana[S31_ANA_CONF2/4]==0x2004 &&
+                           ana[0]==0x002f0669 && model_tsens_clk==BIT(30) &&
+                           (measure_ctrl&BIT(22)));
+                if (rfpll_case==RFPLL_TIMEOUT)
+                    assert(rfpll_observed==32 && (rfpll_bank[15]&0x60)==0x20);
+                assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+                continue;
+            }
             if (filter) {
                 bool success=filter_case<=FILTER_MIXED;
                 unsigned stopped=writes;
@@ -3403,6 +3635,8 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_RFPLL_CHGP_MODEL_PASS %u cases including all 32 result codes\n",
+           RFPLL_CASE_COUNT);
     printf("S31_WORKER_FILTER_MODEL_PASS %u cases including all 64 RC codes\n", FILTER_CASE_COUNT);
     printf("S31_WORKER_RC_MODEL_PASS %u cases and all 64 parameter inputs\n", RC_CASE_COUNT-1);
     printf("S31_WORKER_TSENS_CONTINUOUS_MODEL_PASS %u cases\n", MEASURE_CASE_COUNT-1);

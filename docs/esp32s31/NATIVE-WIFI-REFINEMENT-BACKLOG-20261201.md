@@ -32,3 +32,7 @@ Published Linux RC checkpoint: 700de7d8a0f76571c2ab5030952c0f07a5c1ce3b.
 R12 — Filter programming physical checkpoint passed 18/18 changed registers, 54 commands and independent readback, code29 repeated. Response in frequency, full init1, RFPLL synchronization and RX unqualified. See NATIVE-WIFI-FILTER-PROGRAM-20261201.md. R07 remains open.
 
 Published Linux filter checkpoint: b013eca62553becb210571dfbac62d660dd6e741.
+
+R13 — RFPLL charge-pump functional checkpoint passed physically: status89, code9, derived19, final73, 25 commands, exact vendor endpoint 00730f62; complete restore/status0. Baseline89, low_to_high=0: fresh conversion and PLL lock unproved. Partial init1 only RFPLL slave; remaining init1 dependencies and frequency/cap calibration require investigation. See experiments/s31-native-radio/wifi-runtime-worker-rfpll-chgp.md. R07 still open for PLL lock and RX.
+
+Published Linux RFPLL checkpoint: 0e57b7f857d947289c852928a97496fce8dcd8dc.
