@@ -24,3 +24,7 @@ It extends the qualified partial endpoint with guarded FE, TSENS clock/reset and
 R10 — TSENS raw-active checkpoint passed physically (8/8 settled raw 0x7a vs reset0x80, READY0). Host marker passed, original wrapper returned1 due obsolete marker grep; original evidence preserved. Restore digest/runtime passed. Later qualify READY semantics, IDF oracle time series, thermal response, eFuse calibration and supported live shutdown. See NATIVE-WIFI-TSENS-MEASURE-20261201.md. R07 RC/filter/RFPLL remain open; R10 is not a blocker for v0 functional progress.
 
 Published Linux TSENS checkpoint: 8a1d80d413bea1b039642c41fbd6f46d5e5930f1.
+
+R11 — RC read-completed physical checkpoint passed, code29 and six derived values 26,9,10,8,22,12; 30 checked commands, cleanup masks correct, entire wrapper status0. Later establish independent fresh-conversion evidence, RC distribution and filter response; next program filters from runtime code. See NATIVE-WIFI-RC-MEASURE-20261201.md. R07 RFPLL and RX remain pending.
+
+Published Linux RC checkpoint: 700de7d8a0f76571c2ab5030952c0f07a5c1ce3b.
