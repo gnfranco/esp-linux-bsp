@@ -185,3 +185,59 @@ edges, off-stage return, stale or wrong readback, other-bit drift,
 lease/resource loss and old profiles. Then poll reg7 and verify
 SDM and cap snapshots. Preserve no-edge vs sampled fresh DONE
 distinction, and do not infer PLL lock or enable RX/TX.
+
+## Paired restart transitions and fixed channel programming — physical PASS
+
+Kernel `f0004be4e75d2a2fc0517adbf585b49c64874ff0`, experimental
+branch. Model: 49 frequency cases and 53 charge-pump cases in both
+optimized and ASan/UBSan runs; all earlier regressions and strict
+checkpatch passed. Codex timed out after saving code and tests;
+independent rerun and incremental build passed. XIP SHA256
+`d94fd88b34d8a657df95986afcb2461c87ab82677a7967431b7bdb283030ecfc`,
+DTB unchanged `6fab59427a8de1bfcdd92fb6ac826cad5fc9bb7b719def33fcf337e334e475e3`,
+full image `305bf19219d250941edd99da0842cc73dc9ea3461e535a4bb091400929c6fa4a`.
+
+First boot of this exact image (Orion
+`s31-runtime-worker-rfpll-paired-20261201`) stopped before RC:
+TSENS returned eight reset-value 80 samples, outcome inconclusive.
+No RFPLL frequency commands executed; full original flash and
+normal Linux runtime restored. Preserve first-boot evidence:
+terminal-dmesg SHA256
+`80f06466d118b4e01b318d9061c4c0136aa0b5ed0c2d5dc37e17e4cba9af2202`.
+Identical-image repeat (Orion
+`s31-runtime-worker-rfpll-paired-retry-20261201`), FINAL_STATUS=0:
+TSENS 82 (8/8), RC code29, 18 filter readbacks, CHGP code9
+derived19 final73. Both restart writes independently verified:
+
+```text
+phase=restart-bit5-clear write=01080062 read=00000062 byte=08 before=2900e448 after=2100e448 edge=1
+phase=restart-bit6-set write=01680062 read=00000062 byte=68 before=2100e448 after=2900e448 edge=1
+outcome=done-observed stage=restore channel=6 mhz=2437 word=189dddd programmed=1 baseline=03 polls=1 first=07 last=07 status=07 low_to_high=0 done=1 sdm_reads=4 sdm=313bbb25 cap_reads=3 cap5=0b cap7=07 cap12=02 commands=52 route=00002004 selector=0000f7ff ana_observed=2900e448 ana_verified=2900e448
+```
+
+Independent host checks passed, including SDM reconstruction,
+restart readbacks and terminal marker. CAL DONE already high
+before restart; no new DONE edge captured. No independent LO
+frequency/lock measurement, no RX/TX or beacon demonstrated.
+Physical programming/readback milestone accepted, not full RF
+qualification. Full original flash digest, restored Linux on both
+harts and UART free verified. Previous CHGP anchor preserved.
+
+Evidence SHA256 (successful repeat):
+- session.log: `858e0572dca38f1cb1045be73bc35fe229160d9a867484edf42c6b49c3b56ec9`
+- owner.log: `b178dc99a7fb6fee7e9fe7a8f6a936c92012e79e7f56669b5a2e8ab15ccabc62`
+- terminal-dmesg.log: `63b065fa17f56fde63f3add6a05c01b9f3884396709e5651b08ef33b93a61f6c`
+- candidate.uart: `b072e5e0e138c3195603c2717402d8dad3a22973dabd4aadb9a9323f08c9c152`
+- restored.log: `bffa73a53d94bcc9e6a6afa6a33f8529ccd295353de70f9180ca4ac0f35be44b`
+- restore-verify.log: `393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c`
+
+Next: prioritize first beacon rather than exhaustive analog
+qualification. Audit and implement minimum vendor-evidenced
+capacitor correction / channel table / sequencer, FE and RX
+dependencies. Keep hard guards (ownership, clocks, power,
+resource bounds, timeouts, SMP, no unqualified TX). Record RO
+status and TSENS activity limitations as qualification backlog;
+do not claim measurements not made. Any opt-in relaxation must
+preserve actual hardware/resource safety and explicit outcome.
+Linvora disk at 847 MiB free after build; inspect and recover
+space before further builds, preserve source and evidence.

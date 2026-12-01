@@ -221,11 +221,16 @@ enum {
     FREQ_ANA_CLEAR, FREQ_ANA_BEFORE, FREQ_ANA_LATE, FREQ_ANA_SKIPPED,
     FREQ_ANA_OTHER_BIT, FREQ_ANA_LOW24, FREQ_ANA_SPLIT, FREQ_ANA_BAD_ECHO,
     FREQ_ANA_WRONG_BYTE, FREQ_ANA_STALE_BYTE, FREQ_ANA_REASSERT,
-    FREQ_ANA_RESOURCE_LOSS, FREQ_CASE_COUNT
+    FREQ_ANA_RESOURCE_LOSS, FREQ_PAIRED, FREQ_HIGH_CLEARS,
+    FREQ_SET_SKIPPED, FREQ_SET_WRONG_WRITE, FREQ_SET_STALE_WRITE, FREQ_SET_BAD_ECHO,
+    FREQ_SET_WRONG_BYTE, FREQ_SET_STALE_BYTE, FREQ_SET_RESOURCE_LOSS, FREQ_SET_LEASE_LOSS,
+    FREQ_SET_EARLY, FREQ_SET_OTHER_BIT, FREQ_SET_LOW24, FREQ_SET_SPLIT, FREQ_SET_CHATTER,
+    FREQ_SET_LATE, FREQ_SET_OFF_STAGE, FREQ_SET_READ_ECHO, FREQ_SET_READ_LEASE,
+    FREQ_SET_ROUTE, FREQ_SET_SELECTOR, FREQ_SET_SIBLING, FREQ_FINAL_RESERVE, FREQ_CASE_COUNT
 };
 static unsigned freq_case, freq_logs, freq_commands, freq_selects, freq_polls, freq_waits;
 static bool freq_busy;
-static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples;
+static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples, freq_edge_logs;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
 
 #define FREQ_STORE(addr, byte) (0x1000000 | ((byte) << 16) | (addr)), (addr)
@@ -245,12 +250,23 @@ static const u32 freq_program[] = {
     0x0f62, 0x0062, FREQ_STORE(0x0062, 0x68),
 };
 #undef FREQ_STORE
-enum { FREQ_CLEAR_INDEX=ARRAY_SIZE(freq_program)-10 };
+enum {
+    FREQ_CLEAR_INDEX=ARRAY_SIZE(freq_program)-10,
+    FREQ_SET_INDEX=ARRAY_SIZE(freq_program)-2,
+};
 static const u32 freq_final[] = {0x0363, 0x0463, 0x0563, 0x0663, 0x0562, 0x0762, 0x0c62};
 
 static bool freq_success(void)
 {
-    return freq_case<=FREQ_SAMPLED_EDGE || freq_case==FREQ_ANA_CLEAR;
+    return freq_case<=FREQ_SAMPLED_EDGE || freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_PAIRED;
+}
+
+static bool freq_clears(void)
+{
+    return freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_ANA_REASSERT ||
+           freq_case==FREQ_ANA_WRONG_BYTE || freq_case==FREQ_ANA_STALE_BYTE ||
+           freq_case==FREQ_PAIRED ||
+           (freq_case>=FREQ_SET_SKIPPED && freq_case<=FREQ_SET_SIBLING);
 }
 
 static u8 freq_baseline(void)
@@ -597,10 +613,31 @@ static void mock_dev_info(const char *fmt, ...)
         if (p.worker_rfpll_freq && freq_case==FREQ_ENDPOINT)
             ana[S31_ANA_CONF1/4]^=BIT(4);
     }
+    if (!strncmp(fmt, "S31_RFPLL_FREQ_ANA_VERIFIED ",
+                 sizeof("S31_RFPLL_FREQ_ANA_VERIFIED ")-1)) {
+        bool clear=++freq_edge_logs==1;
+        bool edge=clear ? freq_clears() : freq_case==FREQ_PAIRED ||
+                                       freq_case==FREQ_SET_OFF_STAGE;
+        unsigned before=clear || !freq_clears() ? 0x2900e448 : 0x2100e448;
+        unsigned after=edge ? before^BIT(27) : before;
+        va_list args;
+
+        assert(freq_edge_logs<=2);
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),clear ? "restart-bit5-clear" :
+                                                        "restart-bit6-set"));
+        assert(va_arg(args,u32)==(clear ? 0x01080062u : 0x01680062u));
+        assert(va_arg(args,u32)==0x62);
+        assert(va_arg(args,int)==(clear ? 0x08 : 0x68));
+        assert(va_arg(args,u32)==before && va_arg(args,u32)==after);
+        assert(va_arg(args,int)==edge);
+        va_end(args);
+    }
     if (!strncmp(fmt, "S31_RFPLL_FREQ_RESET_REQUIRED ",
                  sizeof("S31_RFPLL_FREQ_RESET_REQUIRED ")-1)) {
-        bool done=freq_success() || freq_case==FREQ_FINAL_SDM;
-        bool timeout=freq_case==FREQ_TIMEOUT || freq_case==FREQ_PHASE_LATE;
+        bool done=freq_success() || freq_case==FREQ_FINAL_SDM || freq_case==FREQ_FINAL_RESERVE;
+        bool timeout=freq_case==FREQ_TIMEOUT || freq_case==FREQ_PHASE_LATE ||
+                     freq_case==FREQ_FINAL_RESERVE;
         unsigned sdm_reads=freq_success() ? 4 : freq_case==FREQ_FINAL_SDM ? 1 : 0;
         va_list args;
 
@@ -614,7 +651,7 @@ static void mock_dev_info(const char *fmt, ...)
         (void)va_arg(args,const char *);
         assert(va_arg(args,int)==6 && va_arg(args,int)==2437);
         assert(va_arg(args,int)==0x189dddd);
-        assert(va_arg(args,int)==(freq_commands>=ARRAY_SIZE(freq_program)));
+        assert(va_arg(args,int)==(freq_edge_logs==2));
         assert(va_arg(args,int)==(freq_commands>=FREQ_CLEAR_INDEX-6 ? freq_baseline() : 0));
         unsigned polls=va_arg(args,unsigned);
 
@@ -640,8 +677,13 @@ static void mock_dev_info(const char *fmt, ...)
             assert(selector==0xf7ff);
         u32 observed=va_arg(args,u32);
         u32 verified=va_arg(args,u32);
-        assert(verified==(freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_ANA_REASSERT ?
+        assert(verified==(freq_clears() && freq_edge_logs &&
+                         freq_case!=FREQ_PAIRED && freq_case!=FREQ_SET_OFF_STAGE ?
                          0x2100e448u : 0x2900e448u));
+        if (freq_case==FREQ_PAIRED)
+            assert(observed==0x2900e448 && freq_edge_logs==2);
+        if (freq_success() && !freq_clears())
+            assert(observed==0x2900e448 && freq_edge_logs==2);
         if (freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_ANA_WRONG_BYTE ||
             freq_case==FREQ_ANA_STALE_BYTE)
             assert(observed==0x2100e448);
@@ -846,7 +888,7 @@ static void mock_dev_err(const char *fmt, ...)
         va_end(args);
         ++freq_ana_fault_logs;
         if (freq_case==FREQ_ANA_REASSERT) {
-            assert(strstr(line,"phase=restart-bit5-set boundary=postcheck cmd=01280062"));
+            assert(strstr(line,"phase=restart-bit5-set boundary=busy-poll cmd=01280062"));
             assert(strstr(line,"fault=bit27-reasserted observed=2900e448 expected=2100e448 verified=2100e448"));
         }
         if (freq_case==FREQ_ANA_WRONG_BYTE)
@@ -897,6 +939,9 @@ static int s31_runtime_verify(struct s31_runtime *x)
 {
     assert(x==&r);
     ++checks;
+    if (freq_case==FREQ_FINAL_RESERVE && p.freq_ana_phase &&
+        !strcmp(p.freq_ana_phase,"sdm-readback") && !freq_ana_samples++)
+        now_us+=7500000;
     if (p.worker_pbus_group) {
         if (group_case==GROUP_MID_SHORT && ana_commands==14)
             now=r.deadline_ms-800;
@@ -1014,9 +1059,11 @@ if (addr==&measure_clk || addr==&measure_int || addr==&measure_wake ||
         return measure_wake ^ BIT(29);
     return *(u32 *)addr;
 }
-if (addr==ana+0x18/4 && freq_case==FREQ_ANA_SPLIT &&
-    freq_commands==FREQ_CLEAR_INDEX+1 && !freq_ana_samples++)
-    return 0x2900e448;
+if (addr==ana+0x18/4 &&
+    ((freq_case==FREQ_ANA_SPLIT && freq_commands==FREQ_CLEAR_INDEX+1) ||
+     (freq_case==FREQ_SET_SPLIT && freq_commands==FREQ_SET_INDEX+1)) &&
+    !freq_ana_samples++)
+    return ana[0x18/4]^BIT(27);
 if (freq_busy && addr==ana+1) {
     freq_busy=false;
     if (freq_commands==1 && freq_case==FREQ_ROUTE)
@@ -1346,11 +1393,7 @@ static void writel(u32 value,void *addr)
                             (freq_case==FREQ_SAMPLED_EDGE || freq_case==FREQ_PHASE_LATE) ? 2 : 1;
         unsigned final_start=program_count+2*poll_count-1;
         if (index<program_count) {
-            unsigned expected_index=index;
-
-            if (freq_case==FREQ_ANA_SKIPPED && index>=FREQ_CLEAR_INDEX)
-                expected_index+=2;
-            assert(value==freq_program[expected_index] && !freq_waits);
+            assert(value==freq_program[index] && !freq_waits);
         } else if (index<final_start) {
             unsigned sample=index-program_count;
 
@@ -1365,15 +1408,18 @@ static void writel(u32 value,void *addr)
         }
 
         if (index==FREQ_CLEAR_INDEX-1) {
-            if (freq_case==FREQ_ANA_SKIPPED)
+            if (freq_case==FREQ_ANA_SKIPPED) {
                 freq_rf[0]=0x08;
+                freq_refusal_writes=writes;
+            }
             if (freq_case==FREQ_ANA_BEFORE) {
                 ana[0x18/4]=0x2100e448;
                 freq_refusal_writes=writes;
             }
         }
-        if (index==FREQ_CLEAR_INDEX && freq_case>=FREQ_ANA_CLEAR &&
-            freq_case!=FREQ_ANA_LATE) {
+        if (index==FREQ_CLEAR_INDEX &&
+            (freq_clears() || (freq_case>=FREQ_ANA_OTHER_BIT &&
+                              freq_case<=FREQ_ANA_RESOURCE_LOSS))) {
             ana[0x18/4]=0x2100e448;
             switch (freq_case) {
             case FREQ_ANA_CLEAR:
@@ -1391,8 +1437,7 @@ static void writel(u32 value,void *addr)
                 fe[0x400/4]^=BIT(0);
                 break;
             }
-            if (freq_case!=FREQ_ANA_CLEAR && freq_case!=FREQ_ANA_WRONG_BYTE &&
-                freq_case!=FREQ_ANA_STALE_BYTE && freq_case!=FREQ_ANA_REASSERT)
+            if (!freq_clears())
                 freq_refusal_writes=writes;
         }
         if (index==FREQ_CLEAR_INDEX+1 &&
@@ -1410,17 +1455,68 @@ static void writel(u32 value,void *addr)
             freq_refusal_writes=writes;
         }
 
+        if (index==FREQ_SET_INDEX-1) {
+            if (freq_case==FREQ_SET_SKIPPED || freq_case==FREQ_SET_WRONG_WRITE) {
+                freq_rf[0]=freq_case==FREQ_SET_SKIPPED ? 0x68 : 0x29;
+                freq_refusal_writes=writes;
+            }
+            if (freq_case==FREQ_SET_EARLY) {
+                ana[0x18/4]=0x2900e448;
+                freq_refusal_writes=writes;
+            }
+        }
+        if (index==FREQ_SET_INDEX && (freq_case>=FREQ_PAIRED &&
+                                      freq_case<=FREQ_SET_SIBLING)) {
+            assert(value==0x01680062 && ana[1]==0x00280062);
+            if (freq_case!=FREQ_SET_LATE)
+                ana[0x18/4]=0x2900e448;
+            switch (freq_case) {
+            case FREQ_HIGH_CLEARS: ana[0x18/4]=0x2100e448; break;
+            case FREQ_SET_OTHER_BIT: ana[0x18/4]^=BIT(28); break;
+            case FREQ_SET_LOW24: ana[0x18/4]^=BIT(3); break;
+            case FREQ_SET_RESOURCE_LOSS: fe[0x400/4]^=BIT(0); break;
+            case FREQ_SET_LEASE_LOSS: grant_lost=true; break;
+            case FREQ_SET_ROUTE: ana[S31_ANA_CONF2/4]^=BIT(7); break;
+            case FREQ_SET_SELECTOR: ana[S31_ANA_CONF1/4]^=BIT(4); break;
+            case FREQ_SET_SIBLING: ana[0]^=1; break;
+            }
+            if (freq_case!=FREQ_PAIRED && freq_case!=FREQ_SET_WRONG_BYTE &&
+                freq_case!=FREQ_SET_STALE_BYTE && freq_case!=FREQ_SET_CHATTER &&
+                freq_case!=FREQ_SET_LATE && freq_case!=FREQ_SET_OFF_STAGE &&
+                freq_case!=FREQ_SET_READ_ECHO && freq_case!=FREQ_SET_READ_LEASE)
+                freq_refusal_writes=writes;
+            if (freq_case==FREQ_SET_STALE_WRITE)
+                return;
+        }
+        if (index==FREQ_SET_INDEX+1) {
+            if ((freq_case>=FREQ_SET_WRONG_BYTE && freq_case<=FREQ_SET_STALE_BYTE) ||
+                freq_case==FREQ_SET_CHATTER || freq_case==FREQ_SET_LATE ||
+                freq_case==FREQ_SET_READ_ECHO || freq_case==FREQ_SET_READ_LEASE)
+                freq_refusal_writes=writes;
+            if (freq_case==FREQ_SET_CHATTER)
+                ana[0x18/4]=0x2100e448;
+            if (freq_case==FREQ_SET_LATE)
+                ana[0x18/4]=0x2900e448;
+            if (freq_case==FREQ_SET_READ_LEASE)
+                grant_lost=true;
+            if (freq_case==FREQ_SET_STALE_BYTE)
+                return;
+        }
+
         u8 *bank=slave==0x62 ? freq_rf : freq_sdm;
         assert(reg<(slave==0x62 ? ARRAY_SIZE(freq_rf) : ARRAY_SIZE(freq_sdm)));
         if (value&BIT(24)) {
             if (!(freq_case==FREQ_READBACK && index==1))
                 bank[reg]=(value>>16)&255;
-            ana[1]=freq_case==FREQ_ANA_BAD_ECHO && index==FREQ_CLEAR_INDEX ?
+            ana[1]=(freq_case==FREQ_ANA_BAD_ECHO && index==FREQ_CLEAR_INDEX) ||
+                   (freq_case==FREQ_SET_BAD_ECHO && index==FREQ_SET_INDEX) ?
                    value^BIT(16) : value;
         } else {
             u8 byte=bank[reg];
 
             if (freq_case==FREQ_ANA_WRONG_BYTE && index==FREQ_CLEAR_INDEX+1)
+                byte=0x28;
+            if (freq_case==FREQ_SET_WRONG_BYTE && index==FREQ_SET_INDEX+1)
                 byte=0x28;
             if (value==0x0762 && index<program_count)
                 byte=freq_baseline();
@@ -1432,6 +1528,8 @@ static void writel(u32 value,void *addr)
             if (freq_case==FREQ_FINAL_SDM && index==final_start)
                 byte^=1;
             ana[1]=value | ((u32)byte<<16);
+            if (freq_case==FREQ_SET_READ_ECHO && index==FREQ_SET_INDEX+1)
+                ana[1]^=BIT(8);
         }
         freq_busy=true;
         return;
@@ -2063,6 +2161,10 @@ static void usleep_range(unsigned min,unsigned max)
         assert(min==20 && max==30);
         assert(freq_commands==ARRAY_SIZE(freq_program)+(freq_waits ? 2*freq_waits-1 : 0));
         ++freq_waits;
+        if (freq_case==FREQ_SET_OFF_STAGE) {
+            ana[0x18/4]=0x2100e448;
+            freq_refusal_writes=writes;
+        }
         now_us+=freq_case==FREQ_PHASE_LATE && freq_waits==2 ? 7500000 : min;
         return;
     }
@@ -2139,7 +2241,7 @@ static void reset(void)
     p.freq_ana_phase=p.freq_ana_boundary=NULL;
     freq_case=freq_logs=freq_commands=freq_selects=freq_polls=freq_waits=0;
     freq_busy=false;
-    freq_refusal_writes=freq_ana_fault_logs=freq_ana_samples=0;
+    freq_refusal_writes=freq_ana_fault_logs=freq_ana_samples=freq_edge_logs=0;
     memcpy(freq_rf,(u8[16]){[0]=0x68,[2]=0x40,[5]=0x99,[7]=0x86,
                            [11]=0x44,[12]=0x7d,[15]=0x73},sizeof(freq_rf));
     memcpy(freq_sdm,(u8[]){0xa8,0,0,0,0x3b,0,0xe0},sizeof(freq_sdm));
@@ -3051,6 +3153,7 @@ int main(void)
                 assert(freq_logs==(freq_case!=FREQ_CHGP_FAIL));
                 switch (freq_case) {
                 case FREQ_ANA_CLEAR:
+                case FREQ_PAIRED:
                 case FREQ_EDGE:
                 case FREQ_STALE_DONE:
                 case FREQ_SAMPLED_EDGE:
@@ -3079,6 +3182,8 @@ int main(void)
                     assert(freq_commands==FREQ_CLEAR_INDEX && freq_ana_fault_logs==1);
                     break;
                 case FREQ_ANA_SKIPPED:
+                    assert(freq_commands==FREQ_CLEAR_INDEX && !freq_ana_fault_logs);
+                    break;
                 case FREQ_ANA_OTHER_BIT:
                 case FREQ_ANA_LOW24:
                 case FREQ_ANA_SPLIT:
@@ -3097,6 +3202,38 @@ int main(void)
                 case FREQ_ANA_REASSERT:
                     assert(freq_commands==FREQ_CLEAR_INDEX+5 && freq_ana_fault_logs==1);
                     break;
+                case FREQ_SET_SKIPPED:
+                case FREQ_SET_WRONG_WRITE:
+                case FREQ_SET_EARLY:
+                    assert(freq_commands==FREQ_SET_INDEX && freq_edge_logs==1);
+                    break;
+                case FREQ_HIGH_CLEARS:
+                case FREQ_SET_STALE_WRITE:
+                case FREQ_SET_BAD_ECHO:
+                case FREQ_SET_RESOURCE_LOSS:
+                case FREQ_SET_LEASE_LOSS:
+                case FREQ_SET_OTHER_BIT:
+                case FREQ_SET_LOW24:
+                case FREQ_SET_SPLIT:
+                case FREQ_SET_ROUTE:
+                case FREQ_SET_SELECTOR:
+                case FREQ_SET_SIBLING:
+                    assert(freq_commands==FREQ_SET_INDEX+1 && freq_edge_logs==1);
+                    break;
+                case FREQ_SET_WRONG_BYTE:
+                case FREQ_SET_STALE_BYTE:
+                case FREQ_SET_CHATTER:
+                case FREQ_SET_LATE:
+                case FREQ_SET_READ_ECHO:
+                case FREQ_SET_READ_LEASE:
+                    assert(freq_commands==programmed && freq_edge_logs==1);
+                    break;
+                case FREQ_SET_OFF_STAGE:
+                    assert(freq_commands==programmed && freq_edge_logs==2);
+                    break;
+                case FREQ_FINAL_RESERVE:
+                    assert(freq_polls==1 && freq_commands==programmed+1 && freq_selects==8);
+                    break;
                 case FREQ_ROUTE:
                 case FREQ_BUSY_LATE:
                     assert(freq_commands==1);
@@ -3106,8 +3243,10 @@ int main(void)
                     break;
                 }
                 assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
-                if (freq_case>FREQ_ANA_CLEAR)
-                    assert(freq_refusal_writes && writes==freq_refusal_writes && freq_selects==6);
+                if ((freq_case>FREQ_ANA_CLEAR && freq_case<FREQ_PAIRED) ||
+                    (freq_case>FREQ_PAIRED && freq_case<FREQ_FINAL_RESERVE))
+                    assert(freq_refusal_writes && writes==freq_refusal_writes &&
+                           freq_selects==6 && !freq_polls);
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
                 now=r.deadline_ms;
                 s31_runtime_expiry_work(&p.expiry);
