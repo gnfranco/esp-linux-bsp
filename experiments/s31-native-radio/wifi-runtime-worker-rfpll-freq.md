@@ -87,18 +87,6 @@ or replay. Host wrapper returned1 on terminal guard refusal; exact
 fault evidence is in raw UART, not owner.log (dmesg not collected
 after failure).
 
-Next: admit only the documented RO bit27 transition at the exact
-restart command under the frequency-only profile, keeping low24,
-all other upper bits, route/selector, owner, lease, harts, FE and
-power invariants unchanged. Establish stage-specific observed state
-tracking, not a blanket mask; capture immediate and bounded delayed
-samples around bit5 and bit6 restart and reg7 DONE. Require matching
-command echo and readback, reject unrelated status drift, and log any
-return of bit27 without labeling it lock. Add model tests injecting
-the exact transition plus off-stage and other-bit failures. Update
-terminal marker/parser to report actual tracked ANA status rather
-than an unconditional 2900e448. Keep old profiles strict.
-
 Full original 16MiB digest restored, restored Linux and UART free
 confirmed; FINAL_STATUS=1 is the test failure, not a rollback failure.
 Evidence SHA256: session
@@ -107,3 +95,93 @@ owner b81455af49be2910c6affdb31226db1922610327a702ab0a774da0afba3e2e9f,
 UART d1a6a1bb0f75bb1544cad66e35d6b4046aa201966fecfcad361500a2565c1930,
 restore digest log 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c,
 restored runtime 422e68e4de48620488dd7da9a913701a3781111e87c4cd4af2c7cbf2640b7938.
+
+## Bit 27 tracking in the follow-up candidate
+
+The frequency stage starts with strict ANA+0x18 `2900e448` after
+successful CHGP. Only the RFPLL reg 0 bit 5 clear step can arm the
+exception. It requires the live master 1 latch `00280062`, selector
+`ffdf`, route `2004`, strict ANA and the existing guards at the store
+of `01080062`. A skipped write opens no window. The full fresh write
+echo must match before the existing postcheck can observe either
+`2900e448` or `2100e448` in its stable double sample. That full word
+is provisional through the independent `00000062` read and its guard
+checks. A fresh byte `08` commits the observed word. With no clear,
+the guard continues requiring `2900e448`.
+
+Both full-word guard paths enforce the exact provisional or verified
+word at their normal boundaries. They refuse a late clear, a split
+sample, drift in any other bit, or a return to `2900e448` after
+observing `2100e448`. The existing power, FE, owner, lease, hart,
+TSENS, route and sibling checks still apply. A command or readback
+fault ends the sequence. ANA drift or an unverified write suppresses
+selector restoration, and terminal quarantine still requires an
+external reset.
+
+Preserve raw UART for refusal evidence. The ANA fault line identifies
+the phase, guard boundary, slave command word (zero for selector
+operations), observed word, expected word and verified word.
+`S31_RFPLL_FREQ_RESET_REQUIRED` reports `ana_observed`, the boundary
+sample or most recent ANA fault word (zero until one is recorded),
+and `ana_verified`, the strict starting reference until independent
+readback confirms the observed word. On success the master terminal
+marker reports that verified word as `ana18`. Earlier profiles retain
+their existing markers.
+
+Bit 27's source, relationship to CAL DONE, and reassertion timing remain
+unresolved. This candidate has model coverage. Physical repeatability,
+calibration behavior and independent PLL lock or frequency evidence
+remain unqualified.
+
+## Second physical attempt — exact reassertion boundary (2026-12-01)
+
+Kernel candidate `138462e094b1675db9b1e1ee62ea0dcb82c83cb6`.
+The last qualified CHGP anchor remains `0e57b7f857d947289c852928a97496fce8dcd8dc`.
+The 26 frequency and 53 charge-pump model cases passed in both
+optimized and ASan/UBSan runs; strict checkpatch and incremental
+XIP build passed. DTB unchanged. Candidate XIP SHA256
+`6a7e1157b68ba9d7b3e724c8407c0bf629fd5490fad58ad3259ac806fd1883b6`,
+full image SHA256
+`385fc01ad08510f49134bb73fde1f9312db59aa3bfa9d43530a62d384dbb1050`.
+
+On Orion, `~/source/build/s31-runtime-worker-rfpll-status-20261201`,
+baseline and candidate full-flash digests passed; restricted access,
+two harts, owner claims and inhibition passed. CHGP repeated code 9,
+derived 19, final 73, 25 commands, latch 00730f62. The frequency
+diagnostic advanced from the previous 35 to 43 command attempts.
+The bit5-clear write and its independent byte readback completed;
+the committed ANA word was 2100e448. Bit5-set subsequently passed.
+At the bit6-set write, the fresh controller echo was accepted,
+then the postcheck refused the previously unqualified reassertion:
+
+```text
+phase=restart-bit6-set boundary=postcheck cmd=01680062 fault=bit27-reasserted observed=2900e448 expected=2100e448 verified=2100e448
+master=1 cmd=01680062 before=00280062 status=01680062 sampled=1 stage=postcheck fault=bias-resources poll_us=280
+outcome=refused stage=restart-bit6-set channel=6 mhz=2437 word=189dddd programmed=0 baseline=03 polls=0 ... commands=43 route=00002004 selector=0000ffdf ana_observed=2900e448 ana_verified=2100e448
+```
+
+No independent byte readback of 68, final SDM readback or DONE
+polls occurred. Terminal quarantine requested external reset.
+This is evidence for one exact reassertion boundary, not a
+calibration or lock pass. The original full 16MiB digest and
+restored runtime passed; UART free; FINAL_STATUS=1 records
+the deliberate diagnostic refusal, not a rollback failure.
+The fault evidence is available in terminal-dmesg.log and raw UART.
+
+Evidence SHA256:
+- session.log: `1bc61a960bbb4f5eda90ad30384194f3b63a7ac37d290956c2fc4beb6436c15d`
+- owner.log: `7e77bc20d81ed85d39841a6a3d6735675d91b3e4cbf086d3e8a20ecdaa51ee98`
+- candidate.uart: `efe1cecfe574ba742bb987c32af9501e741cfa94512e77d51d7fa3e672c65984`
+- terminal-dmesg.log: `9e44ab0a894097288480295bac62b468c77c8d04979928aa3cf1ea30367245d0`
+- restore-verify.log: `393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c`
+- restored.log: `e4f2b00a581541e466156837fa26dc523ac414e70d2350b2cd31f94fa170f434`
+
+Next: qualify a second narrowly scoped provisional transition
+2100e448 -> 2900e448 only after the actual fresh RFPLL reg0
+28 -> 68 write (01680062), with the first verified clear,
+exact route/selector and unchanged resources required. Commit the
+new expected word only after independent 68 readback; test both
+edges, off-stage return, stale or wrong readback, other-bit drift,
+lease/resource loss and old profiles. Then poll reg7 and verify
+SDM and cap snapshots. Preserve no-edge vs sampled fresh DONE
+distinction, and do not infer PLL lock or enable RX/TX.

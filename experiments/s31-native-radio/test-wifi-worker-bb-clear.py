@@ -18,6 +18,7 @@ dt_defs=source[source.index("#define S31_RUNTIME_NEGATIVE_DT"):source.index("/* 
 profile=source[source.index("static int s31_check_profile("):source.index("/* Optional experimental diagnostic;")]
 register_start=source.index("static int s31_worker_register(")
 register=source[register_start:source.index("\n}",register_start)+2]
+freq_ana_enum=source[source.index("enum s31_freq_ana_state {"):source.index("struct s31_prepared_bench {")]
 prefix=r"""
 #include <assert.h>
 #include <errno.h>
@@ -202,7 +203,7 @@ enum {
     RFPLL_TIMEOUT, RFPLL_STALE, RFPLL_INIT_READBACK, RFPLL_FINAL_READBACK,
     RFPLL_ROUTE_DRIFT, RFPLL_SELECTOR_DRIFT, RFPLL_SIBLING_DRIFT, RFPLL_GRANT,
     RFPLL_OWNER, RFPLL_TSENS, RFPLL_HART, RFPLL_CMD_LATE, RFPLL_PHASE_LATE,
-    RFPLL_RESTORE, RFPLL_ENDPOINT, RFPLL_SHORT, RFPLL_FILTER_FAIL, RFPLL_CASE_COUNT
+    RFPLL_RESTORE, RFPLL_ENDPOINT, RFPLL_SHORT, RFPLL_FILTER_FAIL, RFPLL_ANA_DRIFT, RFPLL_CASE_COUNT
 };
 static const u8 rfpll_derived[]={9,10,11,12,13,14,16,17,18,19,20,21,23,24,25,26,
                                 27,28,30,31,31,31,31,31,31,31,31,31,31,31,31,31};
@@ -216,10 +217,15 @@ static bool rfpll_busy, rfpll_waited;
 enum {
     FREQ_EDGE, FREQ_STALE_DONE, FREQ_SAMPLED_EDGE, FREQ_TIMEOUT, FREQ_PHASE_LATE,
     FREQ_STALE_BUS, FREQ_READBACK, FREQ_ROUTE, FREQ_BUSY_LATE, FREQ_FINAL_SDM,
-    FREQ_XTAL, FREQ_ENDPOINT, FREQ_SHORT, FREQ_CHGP_FAIL, FREQ_CASE_COUNT
+    FREQ_XTAL, FREQ_ENDPOINT, FREQ_SHORT, FREQ_CHGP_FAIL,
+    FREQ_ANA_CLEAR, FREQ_ANA_BEFORE, FREQ_ANA_LATE, FREQ_ANA_SKIPPED,
+    FREQ_ANA_OTHER_BIT, FREQ_ANA_LOW24, FREQ_ANA_SPLIT, FREQ_ANA_BAD_ECHO,
+    FREQ_ANA_WRONG_BYTE, FREQ_ANA_STALE_BYTE, FREQ_ANA_REASSERT,
+    FREQ_ANA_RESOURCE_LOSS, FREQ_CASE_COUNT
 };
 static unsigned freq_case, freq_logs, freq_commands, freq_selects, freq_polls, freq_waits;
 static bool freq_busy;
+static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
 
 #define FREQ_STORE(addr, byte) (0x1000000 | ((byte) << 16) | (addr)), (addr)
@@ -239,11 +245,12 @@ static const u32 freq_program[] = {
     0x0f62, 0x0062, FREQ_STORE(0x0062, 0x68),
 };
 #undef FREQ_STORE
+enum { FREQ_CLEAR_INDEX=ARRAY_SIZE(freq_program)-10 };
 static const u32 freq_final[] = {0x0363, 0x0463, 0x0563, 0x0663, 0x0562, 0x0762, 0x0c62};
 
 static bool freq_success(void)
 {
-    return freq_case<=FREQ_SAMPLED_EDGE;
+    return freq_case<=FREQ_SAMPLED_EDGE || freq_case==FREQ_ANA_CLEAR;
 }
 
 static u8 freq_baseline(void)
@@ -376,6 +383,7 @@ struct s31_runtime {
 struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
+""" + freq_ana_enum + r"""
 struct s31_prepared_bench {
     struct s31_runtime *runtime;
     struct s31_prepared_session session;
@@ -387,6 +395,9 @@ struct s31_prepared_bench {
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq;
+    enum s31_freq_ana_state freq_ana_state;
+    u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
+    const char *freq_ana_phase, *freq_ana_boundary;
     unsigned worker_pwdet_fe_stores;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
@@ -604,7 +615,7 @@ static void mock_dev_info(const char *fmt, ...)
         assert(va_arg(args,int)==6 && va_arg(args,int)==2437);
         assert(va_arg(args,int)==0x189dddd);
         assert(va_arg(args,int)==(freq_commands>=ARRAY_SIZE(freq_program)));
-        assert(va_arg(args,int)==(freq_commands>=ARRAY_SIZE(freq_program) ? freq_baseline() : 0));
+        assert(va_arg(args,int)==(freq_commands>=FREQ_CLEAR_INDEX-6 ? freq_baseline() : 0));
         unsigned polls=va_arg(args,unsigned);
 
         assert(polls==freq_polls);
@@ -627,6 +638,15 @@ static void mock_dev_info(const char *fmt, ...)
         unsigned selector=va_arg(args,u32);
         if (freq_success() || timeout || freq_case==FREQ_FINAL_SDM)
             assert(selector==0xf7ff);
+        u32 observed=va_arg(args,u32);
+        u32 verified=va_arg(args,u32);
+        assert(verified==(freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_ANA_REASSERT ?
+                         0x2100e448u : 0x2900e448u));
+        if (freq_case==FREQ_ANA_CLEAR || freq_case==FREQ_ANA_WRONG_BYTE ||
+            freq_case==FREQ_ANA_STALE_BYTE)
+            assert(observed==0x2100e448);
+        if (freq_case==FREQ_ANA_REASSERT)
+            assert(observed==0x2900e448);
         va_end(args);
         ++freq_logs;
     }
@@ -711,8 +731,17 @@ static void mock_dev_info(const char *fmt, ...)
         assert(strstr(line,"cfg=0000ffed route=00000004"));
         ++analog_logs;
     }
-    if (!strncmp(fmt, "S31_MASTER_TERMINAL_RESET_REQUIRED ", sizeof("S31_MASTER_TERMINAL_RESET_REQUIRED ")-1))
+    if (!strncmp(fmt, "S31_MASTER_TERMINAL_RESET_REQUIRED ", sizeof("S31_MASTER_TERMINAL_RESET_REQUIRED ")-1)) {
+        char line[128];
+        va_list args;
+
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(strstr(line,p.worker_rfpll_freq && freq_case==FREQ_ANA_CLEAR ?
+                      "ana18=2100e448" : "ana18=2900e448"));
         ++master_logs;
+    }
     if (!strncmp(fmt, "S31_PWDET_FE_PARTIAL_RESET_REQUIRED ",
                  sizeof("S31_PWDET_FE_PARTIAL_RESET_REQUIRED ")-1))
         ++partial_logs;
@@ -808,6 +837,21 @@ static void mock_dev_info(const char *fmt, ...)
 
 static void mock_dev_err(const char *fmt, ...)
 {
+    if (!strncmp(fmt,"modem-worker RFPLL ANA ",sizeof("modem-worker RFPLL ANA ")-1)) {
+        char line[256];
+        va_list args;
+
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        ++freq_ana_fault_logs;
+        if (freq_case==FREQ_ANA_REASSERT) {
+            assert(strstr(line,"phase=restart-bit5-set boundary=postcheck cmd=01280062"));
+            assert(strstr(line,"fault=bit27-reasserted observed=2900e448 expected=2100e448 verified=2100e448"));
+        }
+        if (freq_case==FREQ_ANA_WRONG_BYTE)
+            assert(strstr(line,"cmd=00000062 fault=byte-readback byte=28 expected=08 observed=2100e448 verified=2900e448"));
+    }
     if (!strncmp(fmt, "modem-worker rf-final-bbpll ", sizeof("modem-worker rf-final-bbpll ")-1)) {
         va_list args;
         assert(!final_diagnostic[0]);
@@ -970,6 +1014,9 @@ if (addr==&measure_clk || addr==&measure_int || addr==&measure_wake ||
         return measure_wake ^ BIT(29);
     return *(u32 *)addr;
 }
+if (addr==ana+0x18/4 && freq_case==FREQ_ANA_SPLIT &&
+    freq_commands==FREQ_CLEAR_INDEX+1 && !freq_ana_samples++)
+    return 0x2900e448;
 if (freq_busy && addr==ana+1) {
     freq_busy=false;
     if (freq_commands==1 && freq_case==FREQ_ROUTE)
@@ -983,6 +1030,7 @@ if (rfpll_busy && addr==ana+1) {
     if (rfpll_commands==1) {
         switch (rfpll_case) {
         case RFPLL_ROUTE_DRIFT: ana[S31_ANA_CONF2/4]^=BIT(7); break;
+        case RFPLL_ANA_DRIFT: ana[0x18/4]=0x2100e448; break;
         case RFPLL_SELECTOR_DRIFT: ana[S31_ANA_CONF1/4]^=BIT(2); break;
         case RFPLL_SIBLING_DRIFT: ana[0]^=1; break;
         case RFPLL_GRANT: grant_lost=true; break;
@@ -1274,6 +1322,7 @@ static void writel(u32 value,void *addr)
         unsigned slave=value&255, reg=(value>>8)&255;
         unsigned program_count=ARRAY_SIZE(freq_program);
 
+        assert(!freq_refusal_writes);
         ++writes;
         assert(!grant_lost && !sys[0x18/4] && model_tsens_clk==BIT(30));
         assert(ana[0]==0x002f0669 && ana[S31_ANA_CONF2/4]==0x2004);
@@ -1297,7 +1346,11 @@ static void writel(u32 value,void *addr)
                             (freq_case==FREQ_SAMPLED_EDGE || freq_case==FREQ_PHASE_LATE) ? 2 : 1;
         unsigned final_start=program_count+2*poll_count-1;
         if (index<program_count) {
-            assert(value==freq_program[index] && !freq_waits);
+            unsigned expected_index=index;
+
+            if (freq_case==FREQ_ANA_SKIPPED && index>=FREQ_CLEAR_INDEX)
+                expected_index+=2;
+            assert(value==freq_program[expected_index] && !freq_waits);
         } else if (index<final_start) {
             unsigned sample=index-program_count;
 
@@ -1311,14 +1364,64 @@ static void writel(u32 value,void *addr)
             assert(value==freq_final[index-final_start]);
         }
 
+        if (index==FREQ_CLEAR_INDEX-1) {
+            if (freq_case==FREQ_ANA_SKIPPED)
+                freq_rf[0]=0x08;
+            if (freq_case==FREQ_ANA_BEFORE) {
+                ana[0x18/4]=0x2100e448;
+                freq_refusal_writes=writes;
+            }
+        }
+        if (index==FREQ_CLEAR_INDEX && freq_case>=FREQ_ANA_CLEAR &&
+            freq_case!=FREQ_ANA_LATE) {
+            ana[0x18/4]=0x2100e448;
+            switch (freq_case) {
+            case FREQ_ANA_CLEAR:
+            case FREQ_ANA_WRONG_BYTE:
+            case FREQ_ANA_STALE_BYTE:
+            case FREQ_ANA_REASSERT:
+                break;
+            case FREQ_ANA_OTHER_BIT:
+                ana[0x18/4]^=BIT(28);
+                break;
+            case FREQ_ANA_LOW24:
+                ana[0x18/4]^=BIT(3);
+                break;
+            case FREQ_ANA_RESOURCE_LOSS:
+                fe[0x400/4]^=BIT(0);
+                break;
+            }
+            if (freq_case!=FREQ_ANA_CLEAR && freq_case!=FREQ_ANA_WRONG_BYTE &&
+                freq_case!=FREQ_ANA_STALE_BYTE && freq_case!=FREQ_ANA_REASSERT)
+                freq_refusal_writes=writes;
+        }
+        if (index==FREQ_CLEAR_INDEX+1 &&
+            (freq_case==FREQ_ANA_LATE || freq_case==FREQ_ANA_WRONG_BYTE ||
+             freq_case==FREQ_ANA_STALE_BYTE)) {
+            if (freq_case==FREQ_ANA_LATE)
+                ana[0x18/4]=0x2100e448;
+            freq_refusal_writes=writes;
+            if (freq_case==FREQ_ANA_STALE_BYTE)
+                return;
+        }
+        if (index==FREQ_CLEAR_INDEX+4 && freq_case==FREQ_ANA_REASSERT) {
+            assert(value==0x01280062);
+            ana[0x18/4]=0x2900e448;
+            freq_refusal_writes=writes;
+        }
+
         u8 *bank=slave==0x62 ? freq_rf : freq_sdm;
         assert(reg<(slave==0x62 ? ARRAY_SIZE(freq_rf) : ARRAY_SIZE(freq_sdm)));
         if (value&BIT(24)) {
             if (!(freq_case==FREQ_READBACK && index==1))
                 bank[reg]=(value>>16)&255;
-            ana[1]=value;
+            ana[1]=freq_case==FREQ_ANA_BAD_ECHO && index==FREQ_CLEAR_INDEX ?
+                   value^BIT(16) : value;
         } else {
             u8 byte=bank[reg];
+
+            if (freq_case==FREQ_ANA_WRONG_BYTE && index==FREQ_CLEAR_INDEX+1)
+                byte=0x28;
             if (value==0x0762 && index<program_count)
                 byte=freq_baseline();
             if (value==0x0762 && index>=program_count && index<final_start) {
@@ -2031,8 +2134,12 @@ static void reset(void)
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
     p.worker_analog_inventory=p.worker_tsens_dac=false;
     p.worker_rc=p.worker_filter=p.worker_rfpll=p.worker_rfpll_freq=false;
+    p.freq_ana_state=S31_FREQ_ANA_STRICT;
+    p.freq_ana_observed=p.freq_ana_verified=p.freq_ana_command=0;
+    p.freq_ana_phase=p.freq_ana_boundary=NULL;
     freq_case=freq_logs=freq_commands=freq_selects=freq_polls=freq_waits=0;
     freq_busy=false;
+    freq_refusal_writes=freq_ana_fault_logs=freq_ana_samples=0;
     memcpy(freq_rf,(u8[16]){[0]=0x68,[2]=0x40,[5]=0x99,[7]=0x86,
                            [11]=0x44,[12]=0x7d,[15]=0x73},sizeof(freq_rf));
     memcpy(freq_sdm,(u8[]){0xa8,0,0,0,0x3b,0,0xe0},sizeof(freq_sdm));
@@ -2943,6 +3050,7 @@ int main(void)
                 assert(rfpll_logs==1 && master_logs==freq_success());
                 assert(freq_logs==(freq_case!=FREQ_CHGP_FAIL));
                 switch (freq_case) {
+                case FREQ_ANA_CLEAR:
                 case FREQ_EDGE:
                 case FREQ_STALE_DONE:
                 case FREQ_SAMPLED_EDGE:
@@ -2967,6 +3075,28 @@ int main(void)
                 case FREQ_READBACK:
                     assert(freq_commands==3);
                     break;
+                case FREQ_ANA_BEFORE:
+                    assert(freq_commands==FREQ_CLEAR_INDEX && freq_ana_fault_logs==1);
+                    break;
+                case FREQ_ANA_SKIPPED:
+                case FREQ_ANA_OTHER_BIT:
+                case FREQ_ANA_LOW24:
+                case FREQ_ANA_SPLIT:
+                    assert(freq_commands==FREQ_CLEAR_INDEX+1 && freq_ana_fault_logs==1);
+                    break;
+                case FREQ_ANA_BAD_ECHO:
+                case FREQ_ANA_RESOURCE_LOSS:
+                    assert(freq_commands==FREQ_CLEAR_INDEX+1 && !freq_ana_fault_logs);
+                    break;
+                case FREQ_ANA_LATE:
+                case FREQ_ANA_WRONG_BYTE:
+                case FREQ_ANA_STALE_BYTE:
+                    assert(freq_commands==FREQ_CLEAR_INDEX+2);
+                    assert(freq_ana_fault_logs==(freq_case!=FREQ_ANA_STALE_BYTE));
+                    break;
+                case FREQ_ANA_REASSERT:
+                    assert(freq_commands==FREQ_CLEAR_INDEX+5 && freq_ana_fault_logs==1);
+                    break;
                 case FREQ_ROUTE:
                 case FREQ_BUSY_LATE:
                     assert(freq_commands==1);
@@ -2976,7 +3106,12 @@ int main(void)
                     break;
                 }
                 assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
-                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO && writes==stopped);
+                if (freq_case>FREQ_ANA_CLEAR)
+                    assert(freq_refusal_writes && writes==freq_refusal_writes && freq_selects==6);
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
                 continue;
             }
             if (rfpll) {
@@ -2992,7 +3127,8 @@ int main(void)
                 }
                 if (rfpll_case==RFPLL_ENDPOINT || rfpll_case==RFPLL_FILTER_FAIL)
                     commands=0;
-                else if (rfpll_case>=RFPLL_ROUTE_DRIFT && rfpll_case<=RFPLL_CMD_LATE)
+                else if ((rfpll_case>=RFPLL_ROUTE_DRIFT && rfpll_case<=RFPLL_CMD_LATE) ||
+                         rfpll_case==RFPLL_ANA_DRIFT)
                     commands=1;
                 else if (rfpll_case==RFPLL_INIT_READBACK)
                     commands=3;
