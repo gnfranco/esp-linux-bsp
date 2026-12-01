@@ -97,6 +97,18 @@ enum {
     MASTER_ADC_FIRST, MASTER_ROUTE_SECOND, MASTER_CASE_COUNT
 };
 static unsigned master_case, master_stores, master_reads, master_logs;
+enum {
+    INVENTORY_OFF, INVENTORY_OK, INVENTORY_DRIFT,
+    INVENTORY_ENTRY_GRANT, INVENTORY_ENTRY_CLOCK, INVENTORY_ENTRY_TXRX,
+    INVENTORY_MID_GRANT, INVENTORY_MID_CLOCK, INVENTORY_MID_TXRX,
+    INVENTORY_MID_FREQ, INVENTORY_MID_LEASE, INVENTORY_MID_DEADLINE,
+    INVENTORY_EXIT_GRANT, INVENTORY_EXIT_CLOCK, INVENTORY_EXIT_TXRX,
+    INVENTORY_EXIT_FREQ, INVENTORY_EXIT_LEASE, INVENTORY_EXIT_DEADLINE,
+    INVENTORY_CASE_COUNT
+};
+static unsigned inventory_case, inventory_passes, inventory_logs, inventory_next;
+static void inventory_fault(unsigned fault);
+
 static const u32 adc_words[]={0x16100000,0x16100002,0x16100003,0x16100002,0x16100000};
 static u64 now, now_us;
 
@@ -156,6 +168,7 @@ struct s31_prepared_bench {
     bool worker_sw_timing,worker_sw_timing_pending,worker_bbpll_reg4;
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
+    bool worker_pwdet_fe_inventory;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
     bool worker_bias_m0_test, worker_bias_m0_store_pending;
@@ -253,6 +266,18 @@ static void mock_dev_info(const char *fmt, ...)
 {
     if (!strncmp(fmt, "S31_MASTER_TERMINAL_RESET_REQUIRED ", sizeof("S31_MASTER_TERMINAL_RESET_REQUIRED ")-1))
         ++master_logs;
+    if (!strncmp(fmt, "S31_PWDET_FE_INVENTORY_RESET_REQUIRED ",
+                 sizeof("S31_PWDET_FE_INVENTORY_RESET_REQUIRED ")-1)) {
+        char line[256];
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(master_stores==2 && inventory_passes==2);
+        assert(strstr(line,"fe808=00000000 fe810=11223344"));
+        assert(strstr(line,"fe444=00000000 fe448=16100003 fe86c=00000000 fe894=00000000"));
+        ++inventory_logs;
+    }
     if (!strncmp(fmt,"modem-worker digital ADC verified ",sizeof("modem-worker digital ADC verified ")-1)) {
         assert(adc_stores==4 && adc_reads==12 && final_step==FINAL_OPS);
         assert(!p.worker_adc_digital_pending && !p.worker_powered_reg4_pending);
@@ -407,8 +432,50 @@ static void s31_runtime_latch(struct s31_prepared_bench *x)
 {assert(x==&p);s31_icg_bench_fault=true;}
 static int s31_start_hold_locked(struct s31_prepared_bench *x)
 {assert(x==&p);r.session.lease.phase=S31_CAL_PREPARED;r.session.lease.live.generation=1;r.deadline_ms=1000;return 0;}
+static void inventory_fault(unsigned fault)
+{
+    switch (fault) {
+    case INVENTORY_ENTRY_GRANT:
+    case INVENTORY_MID_GRANT:
+    case INVENTORY_EXIT_GRANT: grant_lost=true; break;
+    case INVENTORY_ENTRY_CLOCK:
+    case INVENTORY_MID_CLOCK:
+    case INVENTORY_EXIT_CLOCK: pmu[0x1c8/4]^=BIT(28); break;
+    case INVENTORY_ENTRY_TXRX:
+    case INVENTORY_MID_TXRX:
+    case INVENTORY_EXIT_TXRX: sys[0x18/4]=1; break;
+    case INVENTORY_MID_FREQ:
+    case INVENTORY_EXIT_FREQ: fe[0x1c/4]^=BIT(31); break;
+    case INVENTORY_MID_LEASE:
+    case INVENTORY_EXIT_LEASE: now=r.deadline_ms; break;
+    case INVENTORY_MID_DEADLINE:
+    case INVENTORY_EXIT_DEADLINE: now_us+=101000; break;
+    }
+}
+
 static u32 readl(void *addr)
 {
+static const unsigned inventory_offsets[]={
+    0x808,0x810,0x814,0x818,0x408,0x40c,0x420,0x438,0x444,0x448,0x86c,0x894,
+};
+if (addr==fe+0x808/4 && master_stores==2) {
+    assert(p.worker_pwdet_fe_inventory && !inventory_next);
+    ++inventory_passes;
+    inventory_next=1;
+}
+if (inventory_next) {
+    unsigned offset=inventory_offsets[inventory_next-1];
+
+    assert(addr==fe+offset/4);
+    if (inventory_next++==ARRAY_SIZE(inventory_offsets)) {
+        inventory_next=0;
+        if ((inventory_passes==1 && inventory_case>=INVENTORY_MID_GRANT &&
+             inventory_case<=INVENTORY_MID_DEADLINE) ||
+            (inventory_passes==2 && inventory_case>=INVENTORY_EXIT_GRANT))
+            inventory_fault(inventory_case);
+    }
+    return fe[offset/4]^(offset==0x818 && inventory_passes==2 && inventory_case==INVENTORY_DRIFT);
+}
 if (p.worker_master_trial && master_stores && addr==ana+0x18/4) {
     ++master_reads;
     if ((master_stores==1 && master_case==MASTER_FIRST_READ && master_reads==1) ||
@@ -541,6 +608,9 @@ static void writel(u32 value,void *addr)
         assert(rf_stores==1 && adc_stores==2 && slave_writes==2);
         if (master_stores==2)
             assert(master_reads>=2);
+        if (master_stores==2 && inventory_case>=INVENTORY_ENTRY_GRANT &&
+            inventory_case<=INVENTORY_ENTRY_TXRX)
+            inventory_fault(inventory_case);
         master_reads=0;
         ++writes;
         if (master_case!=MASTER_DROP_SECOND || master_stores==1)
@@ -1049,6 +1119,9 @@ static void reset(void)
     p.worker_adc_digital=p.worker_adc_digital_pending=false;
     adc_case=adc_stores=adc_reads=adc_logs=0;
     p.worker_master_trial=false;
+    p.worker_pwdet_fe_inventory=false;
+    inventory_case=inventory_passes=inventory_logs=inventory_next=0;
+    fe[0x810/4]=0x11223344;
     p.worker_master_stores=master_case=master_stores=master_reads=master_logs=0;
     fe[0x448/4]=adc_words[0];
     p.worker_bbpll_reg4=false;
@@ -1087,7 +1160,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[35]; };
+struct device_node { const char *flags[36]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1204,9 +1277,14 @@ static void test_bias_profiles(void)
     np.flags[33]=S31_RUNTIME_ADC_DIGITAL_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_adc_digital && s31_worker_rf_window_ms(&p)==450);
+    assert(!p.worker_pwdet_fe_inventory);
+    np.flags[35]=S31_RUNTIME_PWDET_FE_INVENTORY_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[34]=S31_RUNTIME_MASTER_TERMINAL_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_master_trial);
+    assert(p.worker_master_trial && p.worker_pwdet_fe_inventory);
+    np.flags[35]=NULL;
+    assert(!s31_worker_register(&claims,&np) && !p.worker_pwdet_fe_inventory);
     assert(s31_check_profile(&dev,&dev)==-EINVAL);
     np.flags[33]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
@@ -1547,7 +1625,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1650,6 +1728,11 @@ int main(void)
                                         p.worker_master_trial=true;
                                         master_case=adc_case-ADC_CASE_COUNT;
                                         adc_case=ADC_OK;
+                                        if (master_case>=MASTER_CASE_COUNT) {
+                                            inventory_case=master_case-MASTER_CASE_COUNT+1;
+                                            master_case=MASTER_OK;
+                                            p.worker_pwdet_fe_inventory=true;
+                                        }
                                         if (master_case==MASTER_LATCH)
                                             powered_result=0x00730466;
                                     }
@@ -1738,9 +1821,16 @@ int main(void)
                     master_case==MASTER_GRANT_FIRST || master_case==MASTER_TIME_FIRST ||
                     master_case==MASTER_ADC_FIRST)
                     attempts=1;
-                assert(rc==(master_case==MASTER_OK ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                bool success=master_case==MASTER_OK && inventory_case<=INVENTORY_OK;
+                unsigned passes=inventory_case==INVENTORY_OFF ||
+                                (inventory_case>=INVENTORY_ENTRY_GRANT &&
+                                 inventory_case<=INVENTORY_ENTRY_TXRX) ? 0 :
+                                inventory_case>=INVENTORY_MID_GRANT &&
+                                inventory_case<=INVENTORY_MID_DEADLINE ? 1 : 2;
+                assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(inventory_passes==passes && inventory_logs==(inventory_case==INVENTORY_OK));
                 assert(master_stores==attempts && p.worker_master_stores==attempts);
-                assert(master_logs==(master_case==MASTER_OK) && !adc_logs && !powered_logs);
+                assert(master_logs==success && !adc_logs && !powered_logs);
                 assert(adc_stores==2 && rf_stores==1 && slave_writes==2);
                 assert(s31_icg_bench_fault && p.worker_adc_digital_pending);
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
@@ -2423,6 +2513,8 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_PWDET_FE_INVENTORY_MODEL_PASS %u cases, checked read-only terminal samples\n",
+           INVENTORY_CASE_COUNT-1);
     printf("S31_WORKER_ADC_DIGITAL_MODEL_PASS %u cases, four exact stores and no replay\n",
            ADC_CASE_COUNT);
     printf("S31_WORKER_POWERED_REG4_MODEL_PASS %u cases, exact powered context and no replay\n",
