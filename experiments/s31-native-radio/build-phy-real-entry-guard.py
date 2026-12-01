@@ -19,6 +19,9 @@ if len(sys.argv) in (3,4):
     worker_flags=["-DS31_WORKER_MEDIATED"]
     if len(sys.argv)==4:
         mode=sys.argv[3]
+        if mode=="master-terminal":
+            worker_flags.append("-DS31_WORKER_MASTER_TERMINAL")
+            mode="rf-pwr"
         if mode=="regi2c-sw-timing":
             worker_flags.append("-DS31_WORKER_EXPIRY_WAIT=3")
             mode="rf-pwr"

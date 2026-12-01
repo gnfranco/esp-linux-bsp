@@ -392,6 +392,12 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                  * inverse stores. Vendor timing and production calibration
                  * are outside this gate.
                  */
+#ifdef S31_WORKER_MASTER_TERMINAL
+		if (worker_command(S31_PHY_WORKER_BIAS_VENDOR, NULL) !=
+		    S31_PHY_WORKER_MASTER_TERMINAL)
+			_exit(100);
+		_exit(101); /* Kernel marker owns the host reset decision. */
+#else
 #ifdef S31_WORKER_RF_PWR
                 if(worker_command(S31_PHY_WORKER_BIAS_VENDOR,NULL)!=S31_PHY_WORKER_RF_PWR_READY)
                     _exit(100);
@@ -405,6 +411,7 @@ static void fault(int sig, siginfo_t *si, void *ctx)
                 (void)write(STDOUT_FILENO,passed,sizeof(passed)-1);
                 uc->uc_mcontext.__gregs[0]=ra;
                 return;
+#endif
             }
         }
     }
@@ -558,6 +565,17 @@ int main(void)
     _Static_assert(sizeof(esp_phy_init_data_t)==128,"init ABI");
     _Static_assert(sizeof(esp_phy_calibration_data_t)==1904,"cal ABI");
     setvbuf(stdout,NULL,_IONBF,0);
+#ifdef S31_WORKER_MASTER_TERMINAL
+	pid_t pid = fork();
+	int status;
+
+	if (pid < 0)
+		return 1;
+	if (!pid)
+		_exit(child(0));
+	return waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+	       WEXITSTATUS(status) == 101 ? 0 : 2;
+#else
     for(unsigned i=0;i<2;i++){
         pid_t pid=fork();int status;
         if(pid<0) return 1;
@@ -585,4 +603,5 @@ int main(void)
 #endif
     puts("RF_EXECUTION_ALLOWED=false");
     return 0;
+#endif
 }
