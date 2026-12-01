@@ -121,6 +121,16 @@ enum {
 };
 enum { ANALOG_OK=1, ANALOG_NO_MAP, ANALOG_FE_DRIFT, ANALOG_CLK_DRIFT, ANALOG_AON_DRIFT,
        ANALOG_AON_ERROR, ANALOG_GRANT, ANALOG_DEADLINE, ANALOG_LEASE, ANALOG_CASE_COUNT };
+enum {
+    TSENS_OK=1, TSENS_NOOP, TSENS_BASELINE, TSENS_SELECTOR, TSENS_ROUTE,
+    TSENS_WRONG_WRITE, TSENS_DROPPED_DATA, TSENS_BAD_READBACK,
+    TSENS_DROP, TSENS_BUSY=TSENS_DROP+3, TSENS_GRANT=TSENS_BUSY+3,
+    TSENS_DRIFT=TSENS_GRANT+3, TSENS_PHASE=TSENS_DRIFT+3,
+    TSENS_LEASE, TSENS_CASE_COUNT
+};
+static unsigned tsens_case, tsens_setup, tsens_commands, tsens_logs;
+static u32 tsens_data;
+static bool tsens_busy;
 static unsigned analog_case, analog_reads, analog_logs;
 static u32 aon, lp_peri[(S31_LP_TSENS_CTRL+4)/4];
 #define model_tsens_clk lp_peri[S31_LP_TSENS_CTRL/4]
@@ -200,7 +210,7 @@ struct s31_prepared_bench {
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
-    bool worker_analog_inventory;
+    bool worker_analog_inventory, worker_tsens_dac;
     unsigned worker_pwdet_fe_stores;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
@@ -297,6 +307,18 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "S31_TSENS_DAC_RESET_REQUIRED ",
+                 sizeof("S31_TSENS_DAC_RESET_REQUIRED ")-1)) {
+        char line[256];
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(strstr(line,tsens_case==TSENS_NOOP ?
+                      "old=af result=af changed=0 commands=1" :
+                      "old=a2 result=af changed=1 commands=3"));
+        ++tsens_logs;
+    }
     if (!strncmp(fmt, "S31_ANALOG_INVENTORY_RESET_REQUIRED ",
                  sizeof("S31_ANALOG_INVENTORY_RESET_REQUIRED ")-1)) {
         char line[256];
@@ -304,7 +326,8 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
-        assert(strstr(line,"fe80c=12340800 lpperi30=40000000 aon68=00000002"));
+        assert(strstr(line,tsens_case ? "fe80c=0001c000 lpperi30=00000000 aon68=00000000" :
+                      "fe80c=12340800 lpperi30=40000000 aon68=00000002"));
         assert(strstr(line,"cfg=0000ffed route=00000004"));
         ++analog_logs;
     }
@@ -516,6 +539,8 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+if (addr==ana && tsens_busy)
+    return ana[0] | S31_ANA_BUSY;
 if (addr==&model_tsens_clk)
     return model_tsens_clk^(analog_case==ANALOG_CLK_DRIFT && analog_reads==1);
 if (addr==fe+0x80c/4)
@@ -715,6 +740,44 @@ static void writel(u32 value,void *addr)
             fe[0x448/4]^=1;
         if (master_case==MASTER_ROUTE_SECOND && master_stores==2)
             ana[0x20/4]^=1;
+        return;
+    }
+    if (tsens_case && partial_stores==13 && addr!=fe+0x86c/4) {
+        ++writes;
+        assert(!grant_lost && !sys[0x18/4] && !model_tsens_clk);
+        assert(fe[0x1c/4]==0x80040000 && fe[0x894/4]==0x00100000);
+        assert(pmu[0x208/4]==0xc0000000 && ana[0x18/4]==0x2900e448);
+        if (tsens_setup<2) {
+            assert(addr==ana+(tsens_setup ? 0x20 : 0x1c)/4);
+            assert(value==(tsens_setup ? 0x2004 : 0xf7ff));
+            ++tsens_setup;
+            if (tsens_case!=TSENS_SELECTOR+tsens_setup-1)
+                *(u32 *)addr=value;
+            return;
+        }
+        unsigned step=tsens_commands++;
+        assert(addr==ana && ana[0x1c/4]==0xf7ff && ana[0x20/4]==0x2004);
+        assert(step<3 && value==(step==1 ? 0x01af0669 : 0x0669));
+        if (tsens_case==TSENS_DROP+step)
+            return;
+        if (tsens_case==TSENS_GRANT+step)
+            grant_lost=true;
+        if (tsens_case==TSENS_DRIFT+step)
+            ana[0x1c/4]^=1;
+        if (tsens_case==TSENS_BUSY+step)
+            tsens_busy=true;
+        if (tsens_case==TSENS_PHASE)
+            now_us+=400001;
+        if (tsens_case==TSENS_LEASE)
+            now=r.deadline_ms;
+        if (step==1) {
+            if (tsens_case!=TSENS_DROPPED_DATA)
+                tsens_data=0xaf;
+            ana[0]=value^(tsens_case==TSENS_WRONG_WRITE ? BIT(20) : 0);
+        } else {
+            ana[0]=value | ((tsens_data^(step==2 && tsens_case==TSENS_BAD_READBACK ?
+                                         0x10 : 0))<<16);
+        }
         return;
     }
     if (partial_case && master_stores==2) {
@@ -1223,7 +1286,10 @@ static void reset(void)
     adc_case=adc_stores=adc_reads=adc_logs=0;
     p.worker_master_trial=false;
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
-    p.worker_analog_inventory=false;
+    p.worker_analog_inventory=p.worker_tsens_dac=false;
+    tsens_case=tsens_setup=tsens_commands=tsens_logs=0;
+    tsens_busy=false;
+    tsens_data=0xa2;
     analog_case=analog_reads=analog_logs=0;
     b.lp_aon=NULL;
     p.worker_pwdet_fe_stores=partial_case=partial_stores=partial_logs=partial_passes=0;
@@ -1267,7 +1333,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[38]; };
+struct device_node { const char *flags[39]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1397,7 +1463,13 @@ static void test_bias_profiles(void)
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_pwdet_fe_partial && s31_worker_rf_window_ms(&p)==850);
     assert(p.worker_analog_inventory);
+    assert(!p.worker_tsens_dac);
+    np.flags[38]=S31_RUNTIME_TSENS_DAC_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_tsens_dac && s31_worker_rf_window_ms(&p)==1250);
     np.flags[37]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[38]=NULL;
     np.flags[35]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[36]=NULL;
@@ -1742,7 +1814,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+TSENS_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1853,6 +1925,11 @@ int main(void)
                                                 p.worker_pwdet_fe_partial=true;
                                                 if (partial_case>=PARTIAL_CASE_COUNT) {
                                                     analog_case=partial_case-PARTIAL_CASE_COUNT+1;
+                                                    if (analog_case>=ANALOG_CASE_COUNT) {
+                                                        tsens_case=analog_case-ANALOG_CASE_COUNT+1;
+                                                        analog_case=ANALOG_OK;
+                                                        p.worker_tsens_dac=true;
+                                                    }
                                                     partial_case=PARTIAL_OK;
                                                     p.worker_analog_inventory=true;
                                                     b.lp_aon=analog_case==ANALOG_NO_MAP?NULL:&aon;
@@ -1891,7 +1968,7 @@ int main(void)
                                 now=2300-980;
                         }
                         p.worker_sw_timing=true;
-                        r.deadline_ms=partial_case?2700:2300;
+                        r.deadline_ms=tsens_case?3100:partial_case?2700:2300;
                         ana[0x24/4]=ana[0x28/4]=0x42;
                         p.held_ana[S31_ANA_OBS_SW0]=p.held_ana[S31_ANA_OBS_SW1]=0x42;
                     }
@@ -1952,7 +2029,40 @@ int main(void)
                 aon=2;
                 model_tsens_clk=BIT(30);
             }
+            if (tsens_case) {
+                fe[0x80c/4]=tsens_case==TSENS_BASELINE ? 0 : 0x1c000;
+                aon=model_tsens_clk=0;
+                if (tsens_case==TSENS_NOOP)
+                    tsens_data=0xaf;
+            }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (tsens_case) {
+                bool success=tsens_case==TSENS_OK || tsens_case==TSENS_NOOP;
+                unsigned expected_commands=3, stopped=writes;
+                if (tsens_case==TSENS_NOOP || tsens_case>=TSENS_PHASE)
+                    expected_commands=1;
+                if (tsens_case>=TSENS_DROP && tsens_case<TSENS_PHASE)
+                    expected_commands=1+(tsens_case-TSENS_DROP)%3;
+                if (tsens_case==TSENS_WRONG_WRITE)
+                    expected_commands=2;
+                if (tsens_case>=TSENS_BASELINE && tsens_case<=TSENS_ROUTE)
+                    expected_commands=0;
+                assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(tsens_setup==(tsens_case==TSENS_BASELINE ? 0 :
+                                     tsens_case==TSENS_SELECTOR ? 1 : 2));
+                assert(tsens_commands==expected_commands && tsens_logs==success);
+                assert(master_stores==2 && partial_stores==13 && analog_reads==2);
+                assert(analog_logs==(tsens_case!=TSENS_BASELINE));
+                assert(master_logs==success && s31_icg_bench_fault && !model_tsens_clk);
+                assert(slave_writes==2 && rf_stores==1 && adc_stores==2);
+                if (success)
+                    assert(tsens_data==0xaf && ana[0]==0x00af0669);
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+                continue;
+            }
             if (partial_case) {
                 bool success=partial_case==PARTIAL_OK && (!analog_case || analog_case==ANALOG_OK);
                 unsigned stopped=writes, attempts=0;
@@ -2688,6 +2798,7 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_TSENS_DAC_MODEL_PASS %u cases\n", TSENS_CASE_COUNT-1);
     printf("S31_WORKER_ANALOG_INVENTORY_MODEL_PASS %u cases\n", ANALOG_CASE_COUNT-1);
     printf("S31_WORKER_PWDET_FE_PARTIAL_MODEL_PASS %u cases\n", PARTIAL_CASE_COUNT-1);
     printf("S31_WORKER_PWDET_FE_INVENTORY_MODEL_PASS %u cases, checked read-only terminal samples\n",

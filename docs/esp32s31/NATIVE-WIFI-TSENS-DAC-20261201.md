@@ -1,0 +1,11 @@
+# Native TSENS DAC access — 2026-12-01
+
+Base Linux e7ff65913238cc2091bf63a42ce92e8e506bb668, BSP bf0f02fcf2a6d30f55084400b0a056d38b627d28. Default-off esp,phy-tsens-dac-trial extends the qualified analog inventory. IDF v6.2 ESP32-S31 regi2c_saradc.h documents slave 0x69 register 0x06 bits [3:0]; temperature_sensor_periph.c defines default middle range code 15. Route bit13 selects master0; selector bit11 clear. Native scoped selector 0xf7ff and route 0x2004. No shared LP clock/reset or PMU writes. Fresh latch read, masked update only if needed, independent readback. Preserve high nibble. Terminal reset ownership, no replay, no TX/RX enable.
+
+## Physical outcome
+
+Orion s31-runtime-worker-tsens-dac-20261201: command 00000669, old latch 00630466, result 002f0669, poll_us=256. S31_TSENS_DAC_RESET_REQUIRED generation=1 old=2f result=2f changed=0 commands=1. S31_TSENS_DAC_PHYSICAL_PASS; earlier master/partial FE/analog inventory markers passed. Read and route physically qualified; changed-value DAC write NOT exercised because low nibble already f. Neither temperature measurement nor RC calibration established. Full original 16MiB digest matched, restored runtime passed, UART free, final status 0. No kernel error matches. Model 22 cases passed optimized and ASan/UBSan, prior regressions passed, strict checkpatch clean. Codex timeout 124 after implementation/tests; overlay and XIP build independently completed.
+
+SHA256 XIP 1dd1cf4fa0c9274fd1934f2b8c8045173507d83f8b0e988f34ac744eaba53031; DTB a30217d150faede91d2005ee25043aa39e87ae1aba977861d3ee6900d5694b3f; full candidate 191ef5da497215a0e75cf94980006e95180a90213c294ba2d78bcc3c80fe91fe; session edd9a0d8cc41a21e47e00f9235bc153f9c7f91f2b02314e200db8220e56a4837; owner e7982192d6e519b105d07d302b2388cb2577a0ad6df08890916d2ace851dae94; UART c0644eab4784e61861b1863801f7702efb5876b44655be42b849dce12f340e58; restore 393dfd3f33dade5e89dcce5049a19efe94e330f27d57ddc98f77ef716d5d374c; runtime 6d0a3c7759c19ffb14498a97314a5d9d76b64f4c4a0ec221bab27a19b72622cc.
+
+Next: scoped TSENS clock/reset and power, READY/raw output, then RC measurement. Avoid undocumented TSENS CLK_CONF bits 23/9 and shared PMU reset when already live. Establish ownership of TSENS aperture and LP clock control. No claim of full vendor equivalence.
