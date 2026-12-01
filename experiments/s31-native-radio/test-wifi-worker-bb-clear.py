@@ -37,6 +37,7 @@ typedef long long s64;
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define READ_ONCE(x) (x)
 #define clamp(v, lo, hi) min(max(v, lo), hi)
+#define FIELD_GET(mask, v) (((v) & (mask)) >> __builtin_ctz(mask))
 #define BIT(n) (1u<<(n))
 #define S31_LP_XTAL_MHZ 127u
 #define S31_LP_TSENS_CTRL 0x030
@@ -155,6 +156,47 @@ enum {
 static unsigned rc_case, rc_commands, rc_logs;
 static bool rc_busy, rc_waited, rc_hart_lost;
 static unsigned char rc_regs[21], rc_gate;
+enum {
+    FILTER_ALL_CODES=64, FILTER_MATCH=FILTER_ALL_CODES, FILTER_MIXED,
+    FILTER_READBACK, FILTER_ECHO, FILTER_STALE, FILTER_CMD_LATE, FILTER_PHASE_LATE,
+    FILTER_GRANT, FILTER_ROUTE, FILTER_SELECTOR, FILTER_SIBLING, FILTER_HART,
+    FILTER_TSENS, FILTER_RESTORE, FILTER_SHORT, FILTER_INCONCLUSIVE, FILTER_CASE_COUNT
+};
+static const u8 filter_order[]={20,21,22,23,24,25,28,29,30,31,4,5,6,7,12,13,14,15};
+static unsigned filter_case, filter_code, filter_commands, filter_expected_count;
+static unsigned filter_selects, filter_logs, filter_changed;
+static bool filter_busy;
+static u8 filter_values[18], filter_bank[32];
+static u32 filter_sequence[54];
+
+static void setup_filter(unsigned scenario)
+{
+    int x=56+(scenario<46 ? scenario : 50);
+    int p0=min(40,max(2,82*x/200-8)), p1=min(20,max(2,82*x/400-8));
+    int p2=min(30,max(0,820*x/3744-8)), p3=min(20,max(0,820*x/4160-8));
+    int p5=min(20,max(0,820*x/3328-8));
+    u8 values[]={min(60,p2+6),min(60,p2+6),max(2,p2-2),p2,p3,p3,
+                 p5,p5,p5+64,p5,p0,p0,p1,p1,p0,p0,p1,p1};
+
+    filter_case=scenario;
+    filter_code=scenario<FILTER_ALL_CODES ? scenario : 55;
+    rc_regs[20]=0x80 | filter_code;
+    memcpy(filter_values,values,sizeof(values));
+    for (unsigned i=0;i<ARRAY_SIZE(filter_order);i++) {
+        unsigned reg=filter_order[i];
+        u32 read=(reg<<8) | 0x67;
+        bool match=scenario==FILTER_MATCH || (scenario==FILTER_MIXED && i%2);
+
+        filter_bank[reg]=match ? values[i] : values[i]^0xff;
+        filter_sequence[filter_expected_count++]=read;
+        if (!match) {
+            filter_sequence[filter_expected_count++]=BIT(24) | ((u32)values[i]<<16) | read;
+            filter_sequence[filter_expected_count++]=read;
+            ++filter_changed;
+        }
+    }
+}
+
 static unsigned measure_case, measure_stores, measure_reads, measure_logs;
 static unsigned measure_sleeps, measure_samples, measure_bank_reads;
 static u32 measure_bank[0x2c/4];
@@ -245,7 +287,7 @@ struct s31_prepared_bench {
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
-    bool worker_analog_inventory, worker_tsens_dac, worker_rc;
+    bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter;
     unsigned worker_pwdet_fe_stores;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
@@ -350,11 +392,45 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
-        assert(strstr(line,"generation=1 outcome=read-completed raw=b7 code=55"));
-        assert(strstr(line,"params=35,13,15,12,29,18"));
+        if (p.worker_filter) {
+            unsigned raw, code;
+
+            assert(sscanf(line,"S31_RC_MEASURE_RESET_REQUIRED generation=1 "
+                               "outcome=read-completed raw=%x code=%u",&raw,&code)==2);
+            assert(code==filter_code && raw==(0x80 | code));
+        } else {
+            assert(strstr(line,"generation=1 outcome=read-completed raw=b7 code=55"));
+            assert(strstr(line,"params=35,13,15,12,29,18"));
+        }
         assert(strstr(line,"gate_mask=04 gate=a1 cal_mask=01 cal=e6"));
         assert(strstr(line,"route=00002004 selector=0000f7ff ctrl0=002f0669 ctrl1=00e6136b"));
         ++rc_logs;
+    }
+    if (!strncmp(fmt, "S31_FILTER_PROGRAM_RESET_REQUIRED ",
+                 sizeof("S31_FILTER_PROGRAM_RESET_REQUIRED ")-1)) {
+        va_list args;
+
+        assert(p.worker_filter && measure_logs==1 && rc_logs==1 && !master_logs);
+        assert(filter_selects==4);
+        va_start(args,fmt);
+        assert(va_arg(args,u64)==1);
+        assert(va_arg(args,int)==(int)filter_code);
+        assert(va_arg(args,int)==18);
+        assert(!memcmp(va_arg(args,const u8 *),filter_order,18));
+        assert(va_arg(args,int)==18);
+        assert(!memcmp(va_arg(args,const u8 *),filter_values,18));
+        assert(va_arg(args,int)==18);
+        assert(!memcmp(va_arg(args,u8 *),filter_values,18));
+        assert(va_arg(args,unsigned)==filter_changed);
+        assert(va_arg(args,unsigned)==18+2*filter_changed);
+        s64 elapsed=va_arg(args,s64);
+        assert(elapsed>0 && elapsed<4000000);
+        assert(va_arg(args,u32)==0x2004);
+        assert(va_arg(args,u32)==0xf7ff);
+        assert(va_arg(args,u32)==0x002f0669);
+        assert(va_arg(args,u32)==(0x0f67u | ((u32)filter_values[17]<<16)));
+        va_end(args);
+        ++filter_logs;
     }
     if (!strncmp(fmt, "S31_TSENS_CONTINUOUS_RESET_REQUIRED ",
                  sizeof("S31_TSENS_CONTINUOUS_RESET_REQUIRED ")-1)) {
@@ -696,6 +772,22 @@ if (addr==&measure_clk || addr==&measure_int || addr==&measure_wake ||
         return measure_wake ^ BIT(29);
     return *(u32 *)addr;
 }
+if (filter_busy && addr==ana+1) {
+    filter_busy=false;
+    if (filter_commands==1) {
+        switch (filter_case) {
+        case FILTER_CMD_LATE: now_us+=10000; break;
+        case FILTER_PHASE_LATE: now_us+=4000000; break;
+        case FILTER_GRANT: grant_lost=true; break;
+        case FILTER_ROUTE: ana[S31_ANA_CONF2/4]^=BIT(4); break;
+        case FILTER_SELECTOR: ana[S31_ANA_CONF1/4]^=BIT(3); break;
+        case FILTER_SIBLING: ana[0]^=1; break;
+        case FILTER_HART: rc_hart_lost=true; break;
+        case FILTER_TSENS: measure_ctrl^=BIT(22); break;
+        }
+    }
+    return ana[1] | S31_ANA_BUSY;
+}
 if (rc_case && rc_busy && addr==ana+1) {
     if (rc_case==RC_BUSY)
         return ana[1] | S31_ANA_BUSY;
@@ -952,6 +1044,37 @@ static void writel(u32 value,void *addr)
             fe[0x448/4]^=1;
         if (master_case==MASTER_ROUTE_SECOND && master_stores==2)
             ana[0x20/4]^=1;
+        return;
+    }
+    if (p.worker_filter && rc_logs) {
+        static const u32 selectors[]={0xffff,0xfffb,0xffff,0xf7ff};
+        unsigned reg=(value>>8)&255;
+
+        ++writes;
+        assert(!grant_lost && !sys[0x18/4] && model_tsens_clk==BIT(30));
+        assert(ana[0]==0x002f0669 && ana[S31_ANA_CONF2/4]==0x2004);
+        if (addr==ana+S31_ANA_CONF1/4) {
+            assert(filter_selects<ARRAY_SIZE(selectors));
+            assert(value==selectors[filter_selects++]);
+            assert(filter_commands==(filter_selects<=2 ? 0 : filter_expected_count));
+            if (filter_case!=FILTER_RESTORE || filter_selects!=4)
+                *(u32 *)addr=value;
+            return;
+        }
+
+        assert(addr==ana+1 && ana[S31_ANA_CONF1/4]==0xfffb && filter_selects==2);
+        assert(filter_commands<filter_expected_count);
+        assert(value==filter_sequence[filter_commands++]);
+        if (filter_case==FILTER_STALE && filter_commands==1)
+            return;
+        if (value&BIT(24)) {
+            if (filter_case!=FILTER_READBACK || filter_commands!=2)
+                filter_bank[reg]=(value>>16)&255;
+            ana[1]=value^((filter_case==FILTER_ECHO && filter_commands==2) ? BIT(16) : 0);
+        } else {
+            ana[1]=value | ((u32)filter_bank[reg]<<16);
+        }
+        filter_busy=true;
         return;
     }
     if (rc_case && measure_logs) {
@@ -1566,7 +1689,9 @@ static void reset(void)
     p.worker_master_trial=false;
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
     p.worker_analog_inventory=p.worker_tsens_dac=false;
-    p.worker_rc=false;
+    p.worker_rc=p.worker_filter=false;
+    filter_case=filter_commands=filter_expected_count=filter_selects=filter_logs=filter_changed=0;
+    filter_busy=false;
     s31_owner_dev=p.dev=NULL;
     rc_case=rc_commands=rc_logs=0;
     rc_busy=rc_waited=rc_hart_lost=false;
@@ -1624,7 +1749,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[41]; };
+struct device_node { const char *flags[42]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1765,6 +1890,14 @@ static void test_bias_profiles(void)
     np.flags[40]=S31_RUNTIME_RC_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_rc && s31_worker_rf_window_ms(&p)==3420);
+    np.flags[41]=S31_RUNTIME_FILTER_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_filter && s31_worker_rf_window_ms(&p)==7920);
+    np.flags[40]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[40]=S31_RUNTIME_RC_DT;
+    np.flags[41]=NULL;
+    assert(!s31_worker_register(&claims,&np) && !p.worker_filter);
     np.flags[39]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[39]=S31_RUNTIME_TSENS_MEASURE_DT;
@@ -2142,9 +2275,17 @@ int main(void)
         BIAS_ECHO, BIAS_BUSY, BIAS_LATE, BIAS_DEADLINE, BIAS_GRANT,
         BIAS_CLOCK, BIAS_POWER, BIAS_ROUTE, BIAS_MARGIN,
     };
+    const unsigned rf_through_rc=RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+
+        GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+
+        MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+
+        TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT :
+        release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
+        release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
+        bool filter=release==6 && scenario>=rf_through_rc;
+        unsigned n=filter ? rf_through_rc-(RC_CASE_COUNT-1) : scenario;
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -2319,6 +2460,13 @@ int main(void)
                         }
                         p.worker_sw_timing=true;
                         r.deadline_ms=rc_case ? (rc_case==RC_LEASE_SHORT ? 4000 : 5500) : measure_case?4000:tsens_case?3100:partial_case?2700:2300;
+                        if (filter) {
+                            setup_filter(scenario-rf_through_rc);
+                            p.worker_filter=true;
+                            r.deadline_ms=filter_case==FILTER_SHORT ? 7920 : 10000;
+                            if (filter_case==FILTER_INCONCLUSIVE)
+                                measure_case=MEASURE_READY_BASELINE;
+                        }
                         ana[0x24/4]=ana[0x28/4]=0x42;
                         p.held_ana[S31_ANA_OBS_SW0]=p.held_ana[S31_ANA_OBS_SW1]=0x42;
                     }
@@ -2400,6 +2548,32 @@ int main(void)
                     measure_wake=BIT(31)|BIT(29)|(0x71u<<14)|0x2a;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (filter) {
+                bool success=filter_case<=FILTER_MIXED;
+                unsigned stopped=writes;
+                unsigned commands=success || filter_case==FILTER_RESTORE ? filter_expected_count :
+                    filter_case==FILTER_READBACK ? 3 : filter_case==FILTER_ECHO ? 2 :
+                    filter_case>=FILTER_STALE && filter_case<=FILTER_TSENS;
+
+                if (filter_case==FILTER_SHORT) {
+                    assert(rc==-ESTALE && !filter_commands && !rc_logs && !master_logs);
+                    assert(!p.worker_master_stores && !s31_icg_bench_fault &&
+                           r.session.lease.phase==S31_CAL_PREPARED);
+                    continue;
+                }
+                assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(filter_commands==commands && filter_logs==success && master_logs==success);
+                assert(rc_logs==(filter_case!=FILTER_INCONCLUSIVE));
+                assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
+                if (success)
+                    assert(ana[S31_ANA_CONF1/4]==0xf7ff && model_tsens_clk==BIT(30) &&
+                           (measure_ctrl&BIT(22)) && rc_gate==0xa1 && rc_regs[19]==0xe6);
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                now=r.deadline_ms;
+                s31_runtime_expiry_work(&p.expiry);
+                assert(writes==stopped);
+                continue;
+            }
             if (rc_case) {
                 bool success=rc_case==RC_OK || rc_case==RC_PRESET;
                 unsigned stopped=writes;
@@ -3229,6 +3403,7 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_FILTER_MODEL_PASS %u cases including all 64 RC codes\n", FILTER_CASE_COUNT);
     printf("S31_WORKER_RC_MODEL_PASS %u cases and all 64 parameter inputs\n", RC_CASE_COUNT-1);
     printf("S31_WORKER_TSENS_CONTINUOUS_MODEL_PASS %u cases\n", MEASURE_CASE_COUNT-1);
     printf("S31_WORKER_TSENS_DAC_MODEL_PASS %u cases\n", TSENS_CASE_COUNT-1);

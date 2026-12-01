@@ -28,3 +28,7 @@ Published Linux TSENS checkpoint: 8a1d80d413bea1b039642c41fbd6f46d5e5930f1.
 R11 — RC read-completed physical checkpoint passed, code29 and six derived values 26,9,10,8,22,12; 30 checked commands, cleanup masks correct, entire wrapper status0. Later establish independent fresh-conversion evidence, RC distribution and filter response; next program filters from runtime code. See NATIVE-WIFI-RC-MEASURE-20261201.md. R07 RFPLL and RX remain pending.
 
 Published Linux RC checkpoint: 700de7d8a0f76571c2ab5030952c0f07a5c1ce3b.
+
+R12 — Filter programming physical checkpoint passed 18/18 changed registers, 54 commands and independent readback, code29 repeated. Response in frequency, full init1, RFPLL synchronization and RX unqualified. See NATIVE-WIFI-FILTER-PROGRAM-20261201.md. R07 remains open.
+
+Published Linux filter checkpoint: b013eca62553becb210571dfbac62d660dd6e741.
