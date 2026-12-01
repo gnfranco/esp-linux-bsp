@@ -38,3 +38,15 @@ R13 — RFPLL charge-pump functional checkpoint passed physically: status89, cod
 Published Linux RFPLL checkpoint: 0e57b7f857d947289c852928a97496fce8dcd8dc.
 
 R07/R13 follow-up — [RFPLL frequency preflight](NATIVE-WIFI-RFPLL-FREQ-PREFLIGHT-20261201.md): direct SDM and ordered masked-operation model passed eight host test groups (all 13 channels). Separate hardware sequencer completion, RFPLL calibration DONE and PLL lock. No new hardware writes, no RX, no change to physical checkpoint. Next isolate reference direct-frequency calibration and qualify its prerequisites before enabling a new guarded native profile.
+
+R14 — Fixed-frequency native diagnostic, physical attempt NOT QUALIFIED.
+Host tests 14/14 in optimized and ASan/UBSan, build clean. CHGP repeats
+prior result; SDM sequence reached restart; RFPLL slave0x62 reg0 write
+28 -> 08 caused ANA+18 RO bit27 to clear (2900e448 -> 2100e448).
+Exact postcheck refused and quarantine preserved; no DONE poll, final SDM
+readback, lock or RX. Full original flash and runtime restored, UART free,
+FINAL_STATUS=1. See [attempt evidence](../../experiments/s31-native-radio/wifi-runtime-worker-rfpll-freq.md).
+Experimental kernel candidate ae298a6824722877d250df58c9cb08acc6046d97,
+last qualified anchor unchanged 0e57b7f857d947289c852928a97496fce8dcd8dc.
+Next narrowly track verified RO status transitions during restart,
+retain strict guards elsewhere, validate actual status and rerun.
