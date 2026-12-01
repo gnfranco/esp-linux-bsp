@@ -36,6 +36,8 @@ typedef long long s64;
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define BIT(n) (1u<<(n))
 #define S31_LP_XTAL_MHZ 127u
+#define S31_LP_TSENS_CTRL 0x030
+#define S31_LP_AON_SAR2_PWDET 0x068
 #define S31_PMU_CLK_STATE0 0x1c8
 #define GENMASK(h,l) ((UINT32_MAX << (l)) & (UINT32_MAX >> (31-(h))))
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
@@ -117,6 +119,11 @@ enum {
     PARTIAL_PBUS=PARTIAL_LEASE+14, PARTIAL_FREQ=PARTIAL_PBUS+14,
     PARTIAL_TXRX=PARTIAL_FREQ+14, PARTIAL_CASE_COUNT=PARTIAL_TXRX+14
 };
+enum { ANALOG_OK=1, ANALOG_NO_MAP, ANALOG_FE_DRIFT, ANALOG_CLK_DRIFT, ANALOG_AON_DRIFT,
+       ANALOG_AON_ERROR, ANALOG_GRANT, ANALOG_DEADLINE, ANALOG_LEASE, ANALOG_CASE_COUNT };
+static unsigned analog_case, analog_reads, analog_logs;
+static u32 aon, lp_peri[(S31_LP_TSENS_CTRL+4)/4];
+#define model_tsens_clk lp_peri[S31_LP_TSENS_CTRL/4]
 static unsigned partial_case, partial_stores, partial_logs, partial_passes;
 static const unsigned inventory_offsets[]={
     0x808,0x810,0x814,0x818,0x408,0x40c,0x420,0x438,0x444,0x448,0x86c,0x894,
@@ -180,7 +187,7 @@ struct s31_runtime {
     struct s31_prepared_session session;
     u64 deadline_ms, serviced_ms, started_ms;
 };
-struct backend {void *fe,*pmu,*ana,*bb80; unsigned sar_checks;};
+struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 struct s31_prepared_bench {
@@ -193,6 +200,7 @@ struct s31_prepared_bench {
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
+    bool worker_analog_inventory;
     unsigned worker_pwdet_fe_stores;
     unsigned worker_master_stores;
     bool worker_pbus_read,worker_pbus_inverse,worker_pbus_group,worker_pbus_pending,worker_pbus_debug;
@@ -289,6 +297,17 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "S31_ANALOG_INVENTORY_RESET_REQUIRED ",
+                 sizeof("S31_ANALOG_INVENTORY_RESET_REQUIRED ")-1)) {
+        char line[256];
+        va_list args;
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(strstr(line,"fe80c=12340800 lpperi30=40000000 aon68=00000002"));
+        assert(strstr(line,"cfg=0000ffed route=00000004"));
+        ++analog_logs;
+    }
     if (!strncmp(fmt, "S31_MASTER_TERMINAL_RESET_REQUIRED ", sizeof("S31_MASTER_TERMINAL_RESET_REQUIRED ")-1))
         ++master_logs;
     if (!strncmp(fmt, "S31_PWDET_FE_PARTIAL_RESET_REQUIRED ",
@@ -481,8 +500,26 @@ static void inventory_fault(unsigned fault)
     }
 }
 
+static int regmap_read(void *map, unsigned offset, u32 *value)
+{
+    assert(map==&aon && offset==0x68 && partial_stores==13 && partial_passes==28);
+    ++analog_reads;
+    *value=aon^(analog_case==ANALOG_AON_DRIFT && analog_reads==2);
+    if (analog_case==ANALOG_GRANT)
+        grant_lost=true;
+    if (analog_case==ANALOG_DEADLINE)
+        now_us+=400001;
+    if (analog_case==ANALOG_LEASE)
+        now=r.deadline_ms;
+    return analog_case==ANALOG_AON_ERROR ? -EIO : 0;
+}
+
 static u32 readl(void *addr)
 {
+if (addr==&model_tsens_clk)
+    return model_tsens_clk^(analog_case==ANALOG_CLK_DRIFT && analog_reads==1);
+if (addr==fe+0x80c/4)
+    return *(u32 *)addr^(analog_case==ANALOG_FE_DRIFT && analog_reads==1);
 if (partial_case && master_stores==2 &&
     (addr==fe+0x808/4 || inventory_next)) {
     unsigned offset=inventory_offsets[inventory_next++];
@@ -1186,6 +1223,9 @@ static void reset(void)
     adc_case=adc_stores=adc_reads=adc_logs=0;
     p.worker_master_trial=false;
     p.worker_pwdet_fe_inventory=p.worker_pwdet_fe_partial=false;
+    p.worker_analog_inventory=false;
+    analog_case=analog_reads=analog_logs=0;
+    b.lp_aon=NULL;
     p.worker_pwdet_fe_stores=partial_case=partial_stores=partial_logs=partial_passes=0;
     inventory_case=inventory_passes=inventory_logs=inventory_next=0;
     fe[0x810/4]=0x11223344;
@@ -1227,7 +1267,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[37]; };
+struct device_node { const char *flags[38]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -1350,9 +1390,14 @@ static void test_bias_profiles(void)
     np.flags[34]=S31_RUNTIME_MASTER_TERMINAL_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_master_trial && p.worker_pwdet_fe_inventory);
+    assert(!p.worker_analog_inventory);
+    np.flags[37]=S31_RUNTIME_ANALOG_INVENTORY_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[36]=S31_RUNTIME_PWDET_FE_PARTIAL_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_pwdet_fe_partial && s31_worker_rf_window_ms(&p)==850);
+    assert(p.worker_analog_inventory);
+    np.flags[37]=NULL;
     np.flags[35]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[36]=NULL;
@@ -1697,7 +1742,7 @@ int main(void)
     };
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
+    for(unsigned n=0;n<(release==6?RF_FAULT_COUNT+OBS_CASE_COUNT-1+PBUS_CASE_COUNT+GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1:release==5?33u:release==4?22u:release==3?33u:release==2?21u:release?17u:37+10*ARRAY_SIZE(bit1_faults));n++){
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
                                      0x07000000,0x06000000,0x40000001,0x2d,4,0x42};
@@ -1806,6 +1851,13 @@ int main(void)
                                                 partial_case=inventory_case-INVENTORY_CASE_COUNT+1;
                                                 inventory_case=INVENTORY_OFF;
                                                 p.worker_pwdet_fe_partial=true;
+                                                if (partial_case>=PARTIAL_CASE_COUNT) {
+                                                    analog_case=partial_case-PARTIAL_CASE_COUNT+1;
+                                                    partial_case=PARTIAL_OK;
+                                                    p.worker_analog_inventory=true;
+                                                    b.lp_aon=analog_case==ANALOG_NO_MAP?NULL:&aon;
+                                                    b.lp_peri=lp_peri;
+                                                }
                                             }
                                             master_case=MASTER_OK;
                                             p.worker_pwdet_fe_inventory=true;
@@ -1895,12 +1947,17 @@ int main(void)
                         fe[inventory_offsets[i]/4]=partial_entry[i];
                 }
             }
+            if (analog_case) {
+                fe[0x80c/4]=0x12340800;
+                aon=2;
+                model_tsens_clk=BIT(30);
+            }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
             if (partial_case) {
-                bool success=partial_case==PARTIAL_OK;
+                bool success=partial_case==PARTIAL_OK && (!analog_case || analog_case==ANALOG_OK);
                 unsigned stopped=writes, attempts=0;
 
-                if (success)
+                if (partial_case==PARTIAL_OK)
                     attempts=13;
                 else if (partial_case>=PARTIAL_SECOND)
                     attempts=(partial_case-PARTIAL_SECOND)%14;
@@ -1909,6 +1966,12 @@ int main(void)
                 assert(rc==(success ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
                 assert(partial_stores==attempts && p.worker_pwdet_fe_stores==attempts);
                 assert(master_stores==2 && master_logs==success && partial_logs==success);
+                if (analog_case) {
+                    unsigned samples=analog_case==ANALOG_NO_MAP ? 0 :
+                        analog_case<=ANALOG_AON_DRIFT ? 2 : 1;
+
+                    assert(analog_reads==samples && analog_logs==success);
+                }
                 assert(s31_icg_bench_fault && !inventory_logs && !adc_logs && !powered_logs);
                 if (success) {
                     static const u32 endpoint[]={
@@ -2625,6 +2688,7 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    printf("S31_WORKER_ANALOG_INVENTORY_MODEL_PASS %u cases\n", ANALOG_CASE_COUNT-1);
     printf("S31_WORKER_PWDET_FE_PARTIAL_MODEL_PASS %u cases\n", PARTIAL_CASE_COUNT-1);
     printf("S31_WORKER_PWDET_FE_INVENTORY_MODEL_PASS %u cases, checked read-only terminal samples\n",
            INVENTORY_CASE_COUNT-1);
