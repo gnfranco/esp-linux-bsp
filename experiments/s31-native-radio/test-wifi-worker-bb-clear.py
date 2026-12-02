@@ -43,6 +43,8 @@ typedef long long s64;
 #define clamp(v, lo, hi) min(max(v, lo), hi)
 #define FIELD_GET(mask, v) (((v) & (mask)) >> __builtin_ctz(mask))
 #define BIT(n) (1u<<(n))
+#define S31_MODEM_CLK_CONF1 0x14
+#define S31_MODEM_RST_CONF 0x10
 #define S31_LP_XTAL_MHZ 127u
 #define S31_LP_TSENS_CTRL 0x030
 #define S31_LP_AON_SAR2_PWDET 0x068
@@ -431,6 +433,54 @@ static u64 dma_to_phys(void *dev, dma_addr_t addr)
 }
 
 static unsigned dma_allocs, dma_frees;
+enum {
+    MAC_NONE, MAC_OK, MAC_DROP, MAC_MISMATCH, MAC_BAD_CTRL, MAC_RELOAD,
+    MAC_BAD_BASE, MAC_GUARD, MAC_GRANT, MAC_RESTORE, MAC_ALL_ONES, MAC_CLAIM,
+    MAC_DISABLE_DROP, MAC_DISABLE_MISMATCH, MAC_WINDOW_READBACK,
+    MAC_WINDOW_RESTORE, MAC_BAD_WINDOW, MAC_MAP,
+    MAC_END
+};
+static unsigned mac_case, mac_claims, mac_maps, mac_reads, mac_stores, mac_coverage;
+#define MAC_ORIGINAL_CTRL 0x8005b000u
+#define MAC_DISABLED_CTRL 0x0005b000u
+#define MAC_ORIGINAL_BASE 0x00800000u
+#define MAC_DMA_BASE 0x2f034000u
+static const u32 mac_baseline[] = {
+    MAC_ORIGINAL_CTRL, MAC_ORIGINAL_BASE, 0, 0, 0x0007ffff, 0, 0x2f000000, 0
+};
+static u32 mac_regs[ARRAY_SIZE(mac_baseline)];
+typedef unsigned long resource_size_t;
+static const unsigned mac_starts[] = { 0x20104080, 0x20104c68, 0x20104c48 };
+static const unsigned mac_sizes[] = { 16, 12, 4 };
+static const unsigned mac_indices[] = { 0, 4, 7 };
+#define dev_name(dev) ((void)(dev), "wifi")
+static bool request_mem_region(resource_size_t start, resource_size_t size, const char *name)
+{
+    assert(mac_case && dma_allocs==1 && !dma_frees);
+    assert(mac_claims<ARRAY_SIZE(mac_starts) && start==mac_starts[mac_claims] &&
+           size==mac_sizes[mac_claims] && !strcmp(name,"wifi"));
+    if (mac_case==MAC_CLAIM && mac_claims==1)
+        return false;
+    ++mac_claims;
+    return true;
+}
+static void *ioremap(resource_size_t start, resource_size_t size)
+{
+    assert(mac_claims==mac_maps+1 && start==mac_starts[mac_maps] && size==mac_sizes[mac_maps]);
+    if (mac_case==MAC_MAP && mac_maps==1)
+        return NULL;
+    return &mac_regs[mac_indices[mac_maps++]];
+}
+static void iounmap(void *addr)
+{
+    assert(mac_maps && addr==&mac_regs[mac_indices[--mac_maps]]);
+}
+static void release_mem_region(resource_size_t start, resource_size_t size)
+{
+    assert(mac_claims==mac_maps+1);
+    --mac_claims;
+    assert(start==mac_starts[mac_claims] && size==mac_sizes[mac_claims]);
+}
 static u8 dma_block[S31_RX_DMA_BYTES];
 static int dma_set_mask_and_coherent(void *dev, u64 mask)
 {
@@ -442,13 +492,14 @@ static void *dma_alloc_coherent(void *dev, size_t size, dma_addr_t *dma, int fla
 {
     assert(dev==&dma_pdev.dev);
     assert(size == sizeof(dma_block) && flags == GFP_KERNEL && !dma_allocs++);
-    *dma = S31_RX_DMA_POOL_START;
+    *dma = mac_case ? MAC_DMA_BASE : S31_RX_DMA_POOL_START;
     return dma_block;
 }
 static void dma_free_coherent(void *dev, size_t size, void *cpu, dma_addr_t dma)
 {
     assert(dev==&dma_pdev.dev);
-    assert(size == sizeof(dma_block) && cpu == dma_block && dma == S31_RX_DMA_POOL_START);
+    assert(size == sizeof(dma_block) && cpu == dma_block &&
+           dma == (mac_case ? MAC_DMA_BASE : S31_RX_DMA_POOL_START));
     assert(dma_allocs == 1 && !dma_frees++);
     assert(dma_block[0] == 0xa8 && dma_block[3] == 0x82);
     assert(!memcmp(dma_block + S31_RX_DMA_DESC_BYTES - 4, "\0\0\0\0", 4));
@@ -492,6 +543,7 @@ struct s31_prepared_bench {
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
     bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_dma, worker_rx_clock_on;
+    bool worker_mac_rx;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
@@ -1279,6 +1331,29 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+    for (unsigned i=0;i<ARRAY_SIZE(mac_regs);i++) {
+        if (addr!=&mac_regs[i])
+            continue;
+        assert(mac_case && mac_maps==3 && !grant_lost && dma_allocs==1 && !dma_frees);
+        assert(!p.rx_pbus.active && !p.worker_rx_clock_on && analog_rx_logs==1);
+        assert(sys[0x14/4]==0x003be5ff && !sys[0x10/4] && !sys[0x18/4]);
+        assert(fe[0x890/4]==0x00800a50);
+        static const unsigned pairs[] = {
+            0, 1, 2, 3, 4, 5, 6, 7, /* Baseline */
+            0, 0,                     /* Before and after disable */
+            0, 4, 0, 5, 0, 6,        /* Window preparation */
+            1, 0, 1, 0, 1, 0,        /* Base trial and inverse */
+            0, 6, 0, 5, 0, 4, 0,     /* Window inverse and final control */
+        };
+        assert(mac_reads/2<ARRAY_SIZE(pairs) && i==pairs[mac_reads/2]);
+        ++mac_reads;
+        if ((mac_case==MAC_MISMATCH && i==1 && mac_reads==38) ||
+            (mac_case==MAC_DISABLE_MISMATCH && i==0 && mac_reads==20))
+            return mac_regs[i]^4;
+        if (mac_case==MAC_WINDOW_READBACK && i==4 && mac_reads==24)
+            return mac_regs[i]&~BIT(19);
+        return mac_regs[i];
+    }
     if (analog_rx_case && rx_logs) {
         if (addr==fe+0x890/4 && analog_rx_busy) {
             if (analog_rx_case==RX_ANALOG_BUSY || --analog_rx_busy)
@@ -1621,9 +1696,43 @@ if(p.worker_rf_pwr &&
    (addr==pmu+0x184/4 || addr==pmu+0x1c8/4 || addr==pmu+0x1cc/4 ||
     addr==pmu+0x1d0/4 || addr==pmu+0x1d4/4))
     return *(u32 *)addr;
-assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
+assert(addr==sys+0x18/4||addr==sys+0x14/4||(mac_case && addr==sys+0x10/4)||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    for (unsigned i=0;i<ARRAY_SIZE(mac_regs);i++) {
+        if (addr!=&mac_regs[i])
+            continue;
+        static const struct { unsigned index, reads; u32 value; } order[] = {
+            { 0, 18, MAC_DISABLED_CTRL },
+            { 4, 22, 0x000fffff },
+            { 5, 26, 4 },
+            { 1, 36, MAC_DMA_BASE },
+            { 1, 40, MAC_ORIGINAL_BASE },
+            { 5, 50, 0 },
+            { 4, 54, 0x0007ffff },
+        };
+
+        assert(!grant_lost && dma_allocs==1 && !dma_frees);
+        assert(mac_maps==3 && !p.rx_pbus.active && !p.worker_rx_clock_on);
+        assert(sys[0x14/4]==0x003be5ff && !sys[0x10/4] && !sys[0x18/4]);
+        assert(fe[0x890/4]==0x00800a50);
+        assert(mac_stores<ARRAY_SIZE(order));
+        assert(i==order[mac_stores].index && value==order[mac_stores].value);
+        assert(mac_reads==order[mac_stores].reads);
+        assert(mac_regs[0]==(mac_stores ? MAC_DISABLED_CTRL : MAC_ORIGINAL_CTRL));
+        if (i==1)
+            assert(mac_regs[4]==0x000fffff && mac_regs[5]==4 && mac_regs[6]==0x2f000000);
+        ++mac_stores;
+        if ((mac_case==MAC_DISABLE_DROP && i==0) ||
+            (mac_case==MAC_DROP && mac_stores==4) ||
+            (mac_case==MAC_RESTORE && mac_stores==5) ||
+            (mac_case==MAC_WINDOW_RESTORE && mac_stores==7))
+            return;
+        mac_regs[i]=value;
+        if (mac_case==MAC_GRANT && mac_stores==4)
+            grant_lost=true;
+        return;
+    }
     if (analog_rx_case && rx_logs) {
         static const struct { u32 latch; unsigned offset, shift, value; } commands[] = {
             { 0x5ffa8011, 0x8a0,  0,   0 },
@@ -2806,7 +2915,9 @@ static void reset(void)
     p.worker_rx_active=p.worker_rx_clock_on=false;
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
-    p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=false;
+    p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=p.worker_mac_rx=false;
+    mac_case=mac_claims=mac_maps=mac_reads=mac_stores=0;
+    memset(mac_regs,0,sizeof(mac_regs));
     dma_allocs=dma_frees=0;
     analog_rx_noise_logs=0;
     memset(&p.rx_pbus,0,sizeof(p.rx_pbus));
@@ -2898,7 +3009,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[52]; };
+struct device_node { const char *flags[53]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -3069,7 +3180,17 @@ static void test_bias_profiles(void)
     assert(p.worker_rx_analog && !p.worker_rx_noise && s31_worker_rf_window_ms(&p)==29070);
     np.flags[51]=S31_RUNTIME_RX_DMA_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_rx_analog && !p.worker_rx_noise && p.worker_rx_dma);
+    assert(p.worker_rx_analog && !p.worker_rx_noise && p.worker_rx_dma && !p.worker_mac_rx);
+    assert(s31_worker_rf_window_ms(&p)==29070);
+    np.flags[52]=S31_RUNTIME_MAC_RX_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_rx && s31_worker_rf_window_ms(&p)==31070);
+    np.flags[51]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[51]=S31_RUNTIME_RX_DMA_DT;
+    np.flags[50]=S31_RUNTIME_RX_NOISE_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[50]=np.flags[52]=NULL;
     np.flags[49]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[49]=S31_RUNTIME_RX_ANALOG_DT;
@@ -3495,7 +3616,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END-5 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END-6 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3694,6 +3815,10 @@ int main(void)
                                                 rx_case=RX_OK;
                                                 if (active_case>=ACTIVE_CASE_END) {
                                                     analog_rx_case=active_case-ACTIVE_CASE_END+1;
+                                                    if (analog_rx_case>=RX_ANALOG_END) {
+                                                        mac_case=analog_rx_case-RX_ANALOG_END+1;
+                                                        analog_rx_case=RX_ANALOG_SKIP_NOISE;
+                                                    }
                                                     active_case=ACTIVE_NONE;
                                                 }
                                             }
@@ -3734,6 +3859,23 @@ int main(void)
                                                         p.worker_rx_dma=true;
                                                     }
                                                     r.deadline_ms=analog_rx_case ? 31150 : 29650;
+                                                    if (mac_case) {
+                                                        p.worker_mac_rx=true;
+                                                        r.deadline_ms+=2000;
+                                                        sys[0x14/4]=mac_case==MAC_GUARD ?
+                                                            0x003be7ff : 0x003be5ff;
+                                                        memcpy(mac_regs, mac_baseline, sizeof(mac_regs));
+                                                        if (mac_case==MAC_BAD_CTRL)
+                                                            mac_regs[0]=MAC_DISABLED_CTRL;
+                                                        if (mac_case==MAC_RELOAD)
+                                                            mac_regs[0]|=BIT(0);
+                                                        if (mac_case==MAC_BAD_BASE)
+                                                            mac_regs[1]=0;
+                                                        if (mac_case==MAC_BAD_WINDOW)
+                                                            mac_regs[5]=4;
+                                                        if (mac_case==MAC_ALL_ONES)
+                                                            mac_regs[7]=U32_MAX;
+                                                    }
                                                     if (active_case!=ACTIVE_ALREADY_ENABLED)
                                                         rx_agc[0x30/4]|=BIT(29);
                                                 }
@@ -3888,7 +4030,9 @@ int main(void)
                         static const unsigned samples[] = { 0, 3, 1, 1, 3, 2, 3, 1 };
                         bool success=analog_rx_case==RX_ANALOG_OK ||
                             analog_rx_case==RX_ANALOG_SKIP_NOISE;
-                        assert(dma_allocs == p.worker_rx_dma && dma_frees == dma_allocs);
+                        bool pinned=mac_case==MAC_GRANT || mac_case==MAC_RESTORE ||
+                            mac_case==MAC_DROP || mac_case==MAC_MISMATCH;
+                        assert(dma_allocs == p.worker_rx_dma && dma_frees == dma_allocs-pinned);
 
                         assert(analog_rx_noise_logs==(analog_rx_case==RX_ANALOG_NOISE_READBACK));
                         assert(analog_rx_logs==1 && active_logs==1);
@@ -3905,6 +4049,31 @@ int main(void)
                         }
                         analog_rx_coverage|=BIT(analog_rx_case);
                         prepared=prepared && success;
+                    }
+                    if (mac_case) {
+                        static const struct { unsigned reads, stores; } expected[MAC_END] = {
+                            [MAC_OK]={58,7}, [MAC_DROP]={38,4}, [MAC_MISMATCH]={38,4},
+                            [MAC_BAD_CTRL]={16,0}, [MAC_RELOAD]={16,0}, [MAC_BAD_BASE]={16,0},
+                            [MAC_GRANT]={36,4}, [MAC_RESTORE]={42,5}, [MAC_ALL_ONES]={16,0},
+                            [MAC_DISABLE_DROP]={20,1}, [MAC_DISABLE_MISMATCH]={20,1},
+                            [MAC_WINDOW_READBACK]={24,2}, [MAC_WINDOW_RESTORE]={56,7},
+                            [MAC_BAD_WINDOW]={16,0},
+                        };
+                        u32 base=mac_case==MAC_GRANT || mac_case==MAC_RESTORE ||
+                            mac_case==MAC_MISMATCH ? MAC_DMA_BASE :
+                            mac_case==MAC_BAD_BASE ? 0 : MAC_ORIGINAL_BASE;
+                        u32 ctrl=mac_case==MAC_RELOAD ? MAC_ORIGINAL_CTRL | BIT(0) :
+                            mac_case==MAC_BAD_CTRL ||
+                            (expected[mac_case].stores && mac_case!=MAC_DISABLE_DROP) ?
+                            MAC_DISABLED_CTRL : MAC_ORIGINAL_CTRL;
+
+                        assert(!mac_claims && !mac_maps && mac_reads==expected[mac_case].reads);
+                        assert(mac_stores==expected[mac_case].stores && mac_regs[1]==base &&
+                               mac_regs[0]==ctrl);
+                        if (mac_case==MAC_OK)
+                            assert(!memcmp(mac_regs+1,mac_baseline+1,sizeof(mac_regs)-sizeof(u32)));
+                        mac_coverage|=BIT(mac_case);
+                        prepared=prepared && mac_case==MAC_OK;
                     }
                     assert(master_logs==prepared);
                     assert(rc==(prepared ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
@@ -4982,6 +5151,8 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(mac_coverage==GENMASK(MAC_END-1, 1));
+    printf("S31_WORKER_MAC_RX_PREP_MODEL_PASS %u cases, MMIO order, inverse and pinning\n", MAC_END-1);
     assert(analog_rx_coverage==GENMASK(RX_ANALOG_END-1, 1));
     printf("S31_WORKER_RX_ANALOG_MODEL_PASS %u cases, exact PBUS, raw samples and quarantine\n",
            RX_ANALOG_END-1);
