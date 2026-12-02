@@ -413,6 +413,46 @@ static void mock_dev_info(const char *fmt, ...);
 static void mock_dev_err(const char *fmt, ...);
 #define dev_info(dev, ...) ((void)(dev), mock_dev_info(__VA_ARGS__))
 #define dev_err(dev, ...) mock_dev_err(__VA_ARGS__)
+#include "esp32s31-wifi-rx-dma.h"
+typedef u32 dma_addr_t;
+#define DMA_BIT_MASK(bits) ((1ULL << (bits)) - 1)
+#define GFP_KERNEL 0
+#define dev_is_dma_coherent(dev) false
+#define get_dma_ops(dev) NULL
+#define device_iommu_mapped(dev) false
+struct device { struct device_node *of_node; };
+static struct platform_device { struct device dev; } dma_pdev;
+static struct platform_device *s31_owner_bound=&dma_pdev;
+static volatile u64 dma_translation;
+static u64 dma_to_phys(void *dev, dma_addr_t addr)
+{
+    assert(dev==&dma_pdev.dev);
+    return addr + dma_translation;
+}
+
+static unsigned dma_allocs, dma_frees;
+static u8 dma_block[S31_RX_DMA_BYTES];
+static int dma_set_mask_and_coherent(void *dev, u64 mask)
+{
+    assert(dev==&dma_pdev.dev);
+    assert(mask == UINT32_MAX);
+    return 0;
+}
+static void *dma_alloc_coherent(void *dev, size_t size, dma_addr_t *dma, int flags)
+{
+    assert(dev==&dma_pdev.dev);
+    assert(size == sizeof(dma_block) && flags == GFP_KERNEL && !dma_allocs++);
+    *dma = S31_RX_DMA_POOL_START;
+    return dma_block;
+}
+static void dma_free_coherent(void *dev, size_t size, void *cpu, dma_addr_t dma)
+{
+    assert(dev==&dma_pdev.dev);
+    assert(size == sizeof(dma_block) && cpu == dma_block && dma == S31_RX_DMA_POOL_START);
+    assert(dma_allocs == 1 && !dma_frees++);
+    assert(dma_block[0] == 0xa8 && dma_block[3] == 0x82);
+    assert(!memcmp(dma_block + S31_RX_DMA_DESC_BYTES - 4, "\0\0\0\0", 4));
+}
 static int system_state=SYSTEM_RUNNING;
 static int s31_icg_bench_lock;
 struct pid { int id; };
@@ -451,7 +491,7 @@ struct s31_prepared_bench {
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
-    bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_clock_on;
+    bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_dma, worker_rx_clock_on;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
@@ -795,6 +835,8 @@ static void mock_dev_info(const char *fmt, ...)
         va_list args;
 
         assert(analog_rx_case && !analog_rx_logs && !master_logs);
+        if (p.worker_rx_dma)
+            assert(dma_allocs == 1 && dma_frees == 0);
         va_start(args,fmt);
         assert(!strcmp(va_arg(args,const char *),success ? "restored" : "failed"));
         assert(!strcmp(va_arg(args,const char *),stages[analog_rx_case]));
@@ -2764,7 +2806,8 @@ static void reset(void)
     p.worker_rx_active=p.worker_rx_clock_on=false;
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
-    p.worker_rx_analog=p.worker_rx_noise=false;
+    p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=false;
+    dma_allocs=dma_frees=0;
     analog_rx_noise_logs=0;
     memset(&p.rx_pbus,0,sizeof(p.rx_pbus));
     analog_rx_case=analog_rx_stores=analog_rx_logs=analog_rx_raw=analog_rx_busy=0;
@@ -2853,9 +2896,10 @@ dt_mock=r"""
 #define SYSTEM_SCHEDULING 2
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
-    !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[51]; };
-struct device { struct device_node *of_node; };
+    !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
+    !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
+struct device_node { const char *flags[52]; };
+
 static bool of_property_present(const struct device_node *np,const char *key)
 {
     for(unsigned i=0;i<ARRAY_SIZE(np->flags);i++)
@@ -3023,9 +3067,17 @@ static void test_bias_profiles(void)
     np.flags[49]=S31_RUNTIME_RX_ANALOG_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_rx_analog && !p.worker_rx_noise && s31_worker_rf_window_ms(&p)==29070);
-    np.flags[50]=S31_RUNTIME_RX_NOISE_DT;
+    np.flags[51]=S31_RUNTIME_RX_DMA_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_rx_analog && p.worker_rx_noise && s31_worker_rf_window_ms(&p)==29070);
+    assert(p.worker_rx_analog && !p.worker_rx_noise && p.worker_rx_dma);
+    np.flags[49]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[49]=S31_RUNTIME_RX_ANALOG_DT;
+    np.flags[50]=S31_RUNTIME_RX_NOISE_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[51]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rx_analog && p.worker_rx_noise && !p.worker_rx_dma && s31_worker_rf_window_ms(&p)==29070);
     np.flags[49]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[50]=NULL;
@@ -3677,8 +3729,10 @@ int main(void)
                                                     p.worker_rx_analog=analog_rx_case!=0;
                                                     p.worker_rx_noise=p.worker_rx_analog &&
                                                         analog_rx_case!=RX_ANALOG_SKIP_NOISE;
-                                                    if (analog_rx_case==RX_ANALOG_SKIP_NOISE)
+                                                    if (analog_rx_case==RX_ANALOG_SKIP_NOISE) {
                                                         b.rx_noise[0]=b.rx_noise[1]=NULL;
+                                                        p.worker_rx_dma=true;
+                                                    }
                                                     r.deadline_ms=analog_rx_case ? 31150 : 29650;
                                                     if (active_case!=ACTIVE_ALREADY_ENABLED)
                                                         rx_agc[0x30/4]|=BIT(29);
@@ -3834,6 +3888,7 @@ int main(void)
                         static const unsigned samples[] = { 0, 3, 1, 1, 3, 2, 3, 1 };
                         bool success=analog_rx_case==RX_ANALOG_OK ||
                             analog_rx_case==RX_ANALOG_SKIP_NOISE;
+                        assert(dma_allocs == p.worker_rx_dma && dma_frees == dma_allocs);
 
                         assert(analog_rx_noise_logs==(analog_rx_case==RX_ANALOG_NOISE_READBACK));
                         assert(analog_rx_logs==1 && active_logs==1);
@@ -4968,5 +5023,5 @@ with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     path=pathlib.Path(tmp)
     (path/"test.c").write_text(prefix+uapi+dt_defs+fn+dt_mock+profile+register+test)
     for flags in (["-O2"],["-O2","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-omit-frame-pointer","-no-pie"]):
-        subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,str(path/"test.c"),"-o",str(path/"test")],check=True)
+        subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
         subprocess.run([str(path/"test")],check=True)
