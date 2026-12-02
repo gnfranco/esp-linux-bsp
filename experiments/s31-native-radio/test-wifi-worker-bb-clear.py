@@ -32,6 +32,9 @@ prefix=r"""
 #define __iomem
 typedef uint8_t u8;
 typedef uint32_t u32;
+typedef uint16_t u16;
+typedef int32_t s32;
+typedef int16_t s16;
 typedef uint64_t u64;
 typedef long long s64;
 #define U32_MAX UINT32_MAX
@@ -253,7 +256,12 @@ enum { ACTIVE_NONE, ACTIVE_OK, ACTIVE_ALREADY_ENABLED, ACTIVE_CLOCK_READBACK,
        ACTIVE_PULSE_READBACK, ACTIVE_TX_DRIFT, ACTIVE_GRANT, ACTIVE_LEASE,
        ACTIVE_PHASE, ACTIVE_RESTORE_READBACK, ACTIVE_CASE_END };
 static unsigned active_case, active_stores, active_logs;
-static unsigned active_coverage;
+static unsigned active_coverage, analog_rx_coverage;
+enum { RX_ANALOG_NONE, RX_ANALOG_OK, RX_ANALOG_BUSY, RX_ANALOG_SIBLING,
+       RX_ANALOG_INVERSE, RX_ANALOG_LATE, RX_ANALOG_SKIP_NOISE,
+       RX_ANALOG_NOISE_READBACK, RX_ANALOG_END };
+static unsigned analog_rx_case, analog_rx_stores, analog_rx_logs, analog_rx_raw, analog_rx_busy, analog_rx_noise_logs;
+static u32 rx_noise[2];
 static u32 rx_agc[0x140/4], rx_bb[0x78/4], rx_bb_a4, rx_fe;
 static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples, freq_edge_logs;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
@@ -403,7 +411,7 @@ static const unsigned group_target_word[]={0,1,1,1,1,1,1,0};
 
 static void mock_dev_info(const char *fmt, ...);
 static void mock_dev_err(const char *fmt, ...);
-#define dev_info(dev, ...) mock_dev_info(__VA_ARGS__)
+#define dev_info(dev, ...) ((void)(dev), mock_dev_info(__VA_ARGS__))
 #define dev_err(dev, ...) mock_dev_err(__VA_ARGS__)
 static int system_state=SYSTEM_RUNNING;
 static int s31_icg_bench_lock;
@@ -427,7 +435,7 @@ struct s31_runtime {
     struct s31_prepared_session session;
     u64 deadline_ms, serviced_ms, started_ms;
 };
-struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe; unsigned sar_checks;};
+struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe,*rx_noise[2]; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
@@ -443,7 +451,8 @@ struct s31_prepared_bench {
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
-    bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_clock_on;
+    bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_clock_on;
+    struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
     const char *freq_ana_phase, *freq_ana_boundary;
@@ -744,6 +753,60 @@ static void mock_dev_info(const char *fmt, ...)
         va_end(args);
         ++freq_logs;
     }
+    if (!strncmp(fmt, "S31_RX_RAW ", sizeof("S31_RX_RAW ")-1)) {
+        static const char *const phases[] = { "before", "active-first", "active-second" };
+        va_list args;
+
+        assert(analog_rx_case && analog_rx_raw<ARRAY_SIZE(phases));
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),phases[analog_rx_raw]));
+        assert(va_arg(args,u32)==0x300);
+        assert(va_arg(args,u32)==(analog_rx_raw ? 0x5000u : 0x4000u));
+        assert(va_arg(args,int)==-256);
+        assert(va_arg(args,int)==(analog_rx_raw ? 16 : 0));
+        va_end(args);
+        ++analog_rx_raw;
+    }
+    if (!strncmp(fmt, "S31_RX_NOISE_FAILURE ", sizeof("S31_RX_NOISE_FAILURE ")-1)) {
+        va_list args;
+
+        assert(analog_rx_case==RX_ANALOG_NOISE_READBACK && !analog_rx_noise_logs);
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),"noise-setup"));
+        assert(!strcmp(va_arg(args,const char *),"readback"));
+        assert(va_arg(args,unsigned)==2);
+        assert(va_arg(args,u32)==0x20107c44);
+        assert(va_arg(args,u32)==0x1356);
+        assert(va_arg(args,u32)==0x1357);
+        assert(va_arg(args,u32)==0x1356);
+        assert(va_arg(args,u32)==0x1356);
+        va_end(args);
+        ++analog_rx_noise_logs;
+    }
+    if (!strncmp(fmt, "S31_RX_ANALOG_RESET_REQUIRED ", sizeof("S31_RX_ANALOG_RESET_REQUIRED ")-1)) {
+        static const char *const stages[] = {
+            [RX_ANALOG_OK]="final", [RX_ANALOG_BUSY]="pbus-rx-on",
+            [RX_ANALOG_SIBLING]="pbus-rx-on", [RX_ANALOG_INVERSE]="pbus-rx-off",
+            [RX_ANALOG_LATE]="observe", [RX_ANALOG_SKIP_NOISE]="final",
+            [RX_ANALOG_NOISE_READBACK]="noise-setup",
+        };
+        static const unsigned commands[] = { 0, 12, 0, 4, 7, 7, 12, 7 };
+        bool success=analog_rx_case==RX_ANALOG_OK || analog_rx_case==RX_ANALOG_SKIP_NOISE;
+        va_list args;
+
+        assert(analog_rx_case && !analog_rx_logs && !master_logs);
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),success ? "restored" : "failed"));
+        assert(!strcmp(va_arg(args,const char *),stages[analog_rx_case]));
+        assert(va_arg(args,unsigned)==commands[analog_rx_case]);
+        assert(va_arg(args,u32)==p.rx_pbus.latch);
+        assert(va_arg(args,u32)==p.rx_pbus.mode);
+        assert(va_arg(args,u32)==p.rx_pbus.status);
+        assert(!strcmp(va_arg(args,const char *),
+                       p.worker_rx_noise ? (success ? "verified" : "unverified") : "skipped"));
+        va_end(args);
+        ++analog_rx_logs;
+    }
     if (!strncmp(fmt, "S31_RX_ACTIVE_RESET_REQUIRED ",
                  sizeof("S31_RX_ACTIVE_RESET_REQUIRED ")-1)) {
         static const struct {
@@ -763,7 +826,12 @@ static void mock_dev_info(const char *fmt, ...)
         bool success=active_case==ACTIVE_OK || active_case==ACTIVE_ALREADY_ENABLED;
         va_list args;
 
-        assert(active_case && rx_logs==1 && !active_logs && !master_logs);
+        assert((active_case || analog_rx_case) && rx_logs==1 && !active_logs && !master_logs);
+        if (analog_rx_case) {
+            assert(analog_rx_logs==1);
+            ++active_logs;
+            return;
+        }
         va_start(args,fmt);
         assert(va_arg(args,u64)==r.session.lease.live.generation);
         assert(!strcmp(va_arg(args,const char *),success ? "restored" : "failed"));
@@ -1169,6 +1237,21 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+    if (analog_rx_case && rx_logs) {
+        if (addr==fe+0x890/4 && analog_rx_busy) {
+            if (analog_rx_case==RX_ANALOG_BUSY || --analog_rx_busy)
+                return fe[0x890/4] | BIT(31);
+        }
+        if (addr==rx_agc+0x50/4)
+            return 0x300;
+        if (addr==rx_agc+0x6c/4)
+            return p.worker_rx_clock_on ? 0x5000 : 0x4000;
+        if (addr==rx_agc+0x18/4 || addr==rx_noise || addr==rx_noise+1)
+            assert(p.worker_rx_noise);
+        if (addr==rx_agc+0x18/4 || addr==rx_agc+0x30/4 || addr==rx_agc+0x2c/4 ||
+            addr==rx_noise || addr==rx_noise+1)
+            return *(u32 *)addr;
+    }
     if (active_case && rx_logs) {
         if (addr==&fe[0x890/4] &&
             ((active_case==ACTIVE_CLOCK_READBACK && active_stores==1) ||
@@ -1499,6 +1582,77 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (analog_rx_case && rx_logs) {
+        static const struct { u32 latch; unsigned offset, shift, value; } commands[] = {
+            { 0x5ffa8011, 0x8a0,  0,   0 },
+            { 0x5ffb0051, 0x8a4, 18,   1 },
+            { 0x5ffa8015, 0x8a4,  9,   0 },
+            { 0x5ffa9001, 0x8a0, 18,  64 },
+            { 0x5ffb2fc1, 0x8a0,  9, 191 },
+            { 0x5ffae245, 0x894,  9, 393 },
+            { 0x5ffb0005, 0x894,  0,   0 },
+            { 0x5ffa8001, 0x8a0, 18,   0 },
+            { 0x5ffa8005, 0x894,  9,   0 },
+            { 0x5ffb0005, 0x894,  0,   0 },
+            { 0x5ffb0001, 0x8a0,  9,   0 },
+            { 0x5ffb0011, 0x8a4, 18,   0 },
+        };
+        const struct { u32 *addr, value; } steps[] = {
+            { fe+0x88c/4, 0x3bf87fff }, { fe+0x884/4, 0x5ffa0001 },
+            { fe+0x890/4, 0x4080ca50 },
+            [17] = { rx_agc+0x18/4, 0x92a22345 }, { rx_agc+0x18/4, 0x92a22345 },
+            { rx_noise, 0x1357 }, { rx_noise+1, 0x2469 },
+            { rx_agc+0x30/4, 0x92222345 },
+            { rx_agc+0x2c/4, 0x32d6cf01 }, { rx_agc+0x2c/4, 0x3256cf01 },
+            { rx_agc+0x30/4, 0xb2222345 },
+            { rx_noise+1, 0x2468 }, { rx_noise, 0x1356 },
+            { rx_agc+0x18/4, 0x92a22345 }, { rx_agc+0x18/4, 0x92222345 },
+            [39] = { fe+0x890/4, 0x40800a50 },
+            { fe+0x884/4, 0x5ffb0010 }, { fe+0x88c/4, 0x3ff87fff },
+            { fe+0x884/4, 0x5ffa0000 },
+        };
+        unsigned n=analog_rx_stores++;
+
+        if (!p.worker_rx_noise) {
+            assert(addr!=rx_agc+0x18/4 && addr!=rx_noise && addr!=rx_noise+1);
+            if (n>=17)
+                n+=4;
+            if (n>=25)
+                n+=4;
+        }
+        assert(!grant_lost && now<r.deadline_ms && !sys[0x18/4]);
+        assert(!(fe[0x890/4] & 0x30000) && (fe[0x890/4] & 0xf00)==0xa00);
+        assert(fe[0x1c/4]==(BIT(31)|BIT(18)) && !fe[0x28/4]);
+        assert(!(fe[0x8a0/4]&0x1ff) && !(fe[0x8a4/4]&0x3fe00));
+        assert(fe[0x894/4]&BIT(20));
+        if ((n>=3 && n<17) || (n>=29 && n<39)) {
+            unsigned index=n<17 ? n-3 : n-29+14;
+            unsigned i=index/2;
+            u32 mask=0x1ffu << commands[i].shift;
+            u32 *word=fe+commands[i].offset/4;
+
+            assert(addr==fe+0x884/4 && value==(commands[i].latch | (index%2 ? 0 : BIT(1))));
+            assert(!analog_rx_busy && fe[0x890/4]==0x4080ca50);
+            if (!(index%2)) {
+                if (analog_rx_case==RX_ANALOG_INVERSE && n==29)
+                    return;
+                *word=(*word & ~mask) | (commands[i].value << commands[i].shift);
+                analog_rx_busy=2;
+                if (analog_rx_case==RX_ANALOG_SIBLING && n==11)
+                    fe[0x898/4]^=BIT(31);
+            }
+        } else {
+            assert(n<ARRAY_SIZE(steps) && addr==steps[n].addr && value==steps[n].value);
+            if (analog_rx_case==RX_ANALOG_NOISE_READBACK && n==19)
+                return;
+            if (n==1)
+                fe[0x890/4]|=BIT(30);
+            if (n==41)
+                fe[0x890/4]&=~BIT(30);
+        }
+        *(u32 *)addr=value;
+        return;
+    }
     if (active_case && rx_logs) {
         const struct { u32 *addr, value; } steps[] = {
             { &fe[0x890/4], 0x0080ca50 },
@@ -2484,6 +2638,15 @@ static void udelay(unsigned usec){
 }
 static void usleep_range(unsigned min,unsigned max)
 {
+    if (analog_rx_case && rx_logs) {
+        assert(min==100000 && max==101000 && analog_rx_raw==2);
+        assert(analog_rx_stores==(p.worker_rx_noise ? 24 : 20));
+        assert(fe[0x894/4]==0x00131200 && !fe[0x898/4] && !fe[0x89c/4]);
+        assert(fe[0x8a0/4]==0x01017e00 && fe[0x8a4/4]==0x00040000);
+        assert(fe[0x890/4]==0x4080ca50);
+        now_us+=analog_rx_case==RX_ANALOG_LATE ? 1750000 : min;
+        return;
+    }
     if (active_case && rx_logs) {
         assert(min==20000 && max==21000 && active_stores==4);
         now_us+=min;
@@ -2601,6 +2764,14 @@ static void reset(void)
     p.worker_rx_active=p.worker_rx_clock_on=false;
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
+    p.worker_rx_analog=p.worker_rx_noise=false;
+    analog_rx_noise_logs=0;
+    memset(&p.rx_pbus,0,sizeof(p.rx_pbus));
+    analog_rx_case=analog_rx_stores=analog_rx_logs=analog_rx_raw=analog_rx_busy=0;
+    rx_noise[0]=0x1356;
+    rx_noise[1]=0x2468;
+    b.rx_noise[0]=rx_noise;
+    b.rx_noise[1]=rx_noise+1;
     for (unsigned i=0;i<ARRAY_SIZE(rx_agc);i++)
         rx_agc[i]=0x92222345;
     rx_agc[0x02c/4]=0x1256a501;
@@ -2683,7 +2854,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[49]; };
+struct device_node { const char *flags[51]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -2849,6 +3020,20 @@ static void test_bias_profiles(void)
     np.flags[48]=S31_RUNTIME_RX_ACTIVE_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_rx_active && s31_worker_rf_window_ms(&p)==27570);
+    np.flags[49]=S31_RUNTIME_RX_ANALOG_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rx_analog && !p.worker_rx_noise && s31_worker_rf_window_ms(&p)==29070);
+    np.flags[50]=S31_RUNTIME_RX_NOISE_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rx_analog && p.worker_rx_noise && s31_worker_rf_window_ms(&p)==29070);
+    np.flags[49]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[50]=NULL;
+    np.flags[49]=S31_RUNTIME_RX_ANALOG_DT;
+    np.flags[48]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[49]=NULL;
+    np.flags[48]=S31_RUNTIME_RX_ACTIVE_DT;
     np.flags[47]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[48]=NULL;
@@ -3258,7 +3443,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END-4 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END-5 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3455,6 +3640,10 @@ int main(void)
                                             if (rx_case>=RX_CASE_END) {
                                                 active_case=rx_case-RX_CASE_END+1;
                                                 rx_case=RX_OK;
+                                                if (active_case>=ACTIVE_CASE_END) {
+                                                    analog_rx_case=active_case-ACTIVE_CASE_END+1;
+                                                    active_case=ACTIVE_NONE;
+                                                }
                                             }
                                             sar2_case=rx_case==RX_SAR2_FAIL ? SAR2_BAD_CODE : SAR2_PROGRAM;
                                         }
@@ -3483,9 +3672,14 @@ int main(void)
                                             if (rx_case) {
                                                 p.worker_rx_bootstrap=true;
                                                 r.deadline_ms=29400;
-                                                if (active_case) {
+                                                if (active_case || analog_rx_case) {
                                                     p.worker_rx_active=true;
-                                                    r.deadline_ms=29650;
+                                                    p.worker_rx_analog=analog_rx_case!=0;
+                                                    p.worker_rx_noise=p.worker_rx_analog &&
+                                                        analog_rx_case!=RX_ANALOG_SKIP_NOISE;
+                                                    if (analog_rx_case==RX_ANALOG_SKIP_NOISE)
+                                                        b.rx_noise[0]=b.rx_noise[1]=NULL;
+                                                    r.deadline_ms=analog_rx_case ? 31150 : 29650;
                                                     if (active_case!=ACTIVE_ALREADY_ENABLED)
                                                         rx_agc[0x30/4]|=BIT(29);
                                                 }
@@ -3633,6 +3827,28 @@ int main(void)
                         } else {
                             assert(p.worker_rx_clock_on==(active_case!=ACTIVE_CLOCK_READBACK));
                         }
+                        prepared=prepared && success;
+                    }
+                    if (analog_rx_case) {
+                        static const unsigned stores[] = { 0, 43, 4, 12, 30, 24, 35, 20 };
+                        static const unsigned samples[] = { 0, 3, 1, 1, 3, 2, 3, 1 };
+                        bool success=analog_rx_case==RX_ANALOG_OK ||
+                            analog_rx_case==RX_ANALOG_SKIP_NOISE;
+
+                        assert(analog_rx_noise_logs==(analog_rx_case==RX_ANALOG_NOISE_READBACK));
+                        assert(analog_rx_logs==1 && active_logs==1);
+                        assert(analog_rx_stores==stores[analog_rx_case]);
+                        assert(analog_rx_raw==samples[analog_rx_case]);
+                        assert(p.rx_pbus.active!=success && p.worker_rx_clock_on!=success);
+                        if (success) {
+                            assert(fe[0x884/4]==0x5ffa0000 && fe[0x88c/4]==0x3ff87fff);
+                            assert(fe[0x890/4]==0x00800a50 && fe[0x894/4]==BIT(20));
+                            assert(!fe[0x898/4] && !fe[0x89c/4] && !fe[0x8a0/4] && !fe[0x8a4/4]);
+                            assert(rx_noise[0]==0x1356 && rx_noise[1]==0x2468);
+                            assert(rx_agc[0x18/4]==0x92222345 && rx_agc[0x30/4]==0xb2222345);
+                            assert(rx_agc[0x2c/4]==0x3256cf01);
+                        }
+                        analog_rx_coverage|=BIT(analog_rx_case);
                         prepared=prepared && success;
                     }
                     assert(master_logs==prepared);
@@ -4711,6 +4927,9 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(analog_rx_coverage==GENMASK(RX_ANALOG_END-1, 1));
+    printf("S31_WORKER_RX_ANALOG_MODEL_PASS %u cases, exact PBUS, raw samples and quarantine\n",
+           RX_ANALOG_END-1);
     assert(active_coverage==GENMASK(ACTIVE_CASE_END-1, 1));
     printf("S31_WORKER_RX_ACTIVE_MODEL_PASS %u cases, exact inverse and quarantine\n",
            ACTIVE_CASE_END-1);
@@ -4747,7 +4966,7 @@ int main(void)
 """
 with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     path=pathlib.Path(tmp)
-    (path/"test.c").write_text(prefix+uapi+fn+dt_defs+dt_mock+profile+register+test)
+    (path/"test.c").write_text(prefix+uapi+dt_defs+fn+dt_mock+profile+register+test)
     for flags in (["-O2"],["-O2","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-omit-frame-pointer","-no-pie"]):
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,str(path/"test.c"),"-o",str(path/"test")],check=True)
         subprocess.run([str(path/"test")],check=True)

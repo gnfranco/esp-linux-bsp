@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/wifi-irq";
+		__overlay__ {
+			esp,phy-rx-analog-trial;
+			esp,phy-rx-noise-trial;
+			reg-names = "pmu", "modem-syscon", "modem-lpcon", "lp-peri-clkrst", "adc", "modem-ana", "lp-system", "pau", "lp-power", "modem-fe-observe", "bb-clock-observe", "tsens", "phy-command-ram", "phy-fe-update", "phy-rx-agc", "phy-rx-bb-a4", "phy-rx-bb", "phy-rx-fe", "phy-rx-noise-44", "phy-rx-noise-50";
+			reg = <0x20704000 0x400 0x20109c00 0x34 0x2010f000 0x5c 0x20710000 0x400 0x20815000 0x400 0x2010f800 0x40 0x20700000 0x160 0x20341000 0x400 0x20804000 0xa8 0x20100000 0x8a8 0x20107c80 4 0x20818000 0x2c 0x2010fc00 0xb4 0x20100c04 0x8 0x20107000 0x140 0x201078a4 4 0x20108004 0x78 0x201008bc 4 0x20107c44 4 0x20107c50 4>;
+		};
+	};
+};
