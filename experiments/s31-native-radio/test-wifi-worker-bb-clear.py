@@ -235,6 +235,16 @@ static bool freq_busy;
 static unsigned cap_logs;
 enum { POST_NONE, POST_OK, POST_BAD_RAM, POST_GUARD, POST_BAD_FE, POST_CASE_END };
 static unsigned post_case, post_writes, post_reads, post_fe_writes, post_logs;
+enum { SAR2_NONE, SAR2_PROGRAM, SAR2_SKIP, SAR2_BAD_CODE, SAR2_BAD_INIT,
+       SAR2_XTAL_GRANT, SAR2_SIBLING, SAR2_BAD_ROUTE, SAR2_CASE_END };
+static unsigned sar2_case, sar2_commands, sar2_selects, sar2_logs;
+static u8 sar2_code, sar2_init;
+
+static bool sar2_success(void)
+{
+    return sar2_case==SAR2_PROGRAM || sar2_case==SAR2_SKIP;
+}
+
 static u32 post_ram[45], post_fe[2];
 static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples, freq_edge_logs;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
@@ -424,6 +434,7 @@ struct s31_prepared_bench {
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
+    bool worker_sar2_xtal;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
     const char *freq_ana_phase, *freq_ana_boundary;
@@ -709,6 +720,28 @@ static void mock_dev_info(const char *fmt, ...)
             assert(observed==0x2900e448);
         va_end(args);
         ++freq_logs;
+    }
+    if (!strncmp(fmt, "S31_SAR2_XTAL_PREP_RESET_REQUIRED ",
+                 sizeof("S31_SAR2_XTAL_PREP_RESET_REQUIRED ")-1)) {
+        va_list args;
+
+        assert(sar2_case && post_logs==1 && !sar2_logs && !master_logs);
+        va_start(args,fmt);
+        assert(va_arg(args,u64)==1);
+        assert(!strcmp(va_arg(args,const char *),sar2_success() ? "prepared" : "failed"));
+        (void)va_arg(args,const char *);
+        if (sar2_success()) {
+            assert(va_arg(args,int)==(sar2_case==SAR2_PROGRAM));
+            assert(va_arg(args,int)==(sar2_case==SAR2_PROGRAM ? 0xa0 : 0xb7));
+            assert(va_arg(args,int)==sar2_code);
+            assert(va_arg(args,int)==(sar2_case==SAR2_PROGRAM ? 0x78 : 0));
+            assert(va_arg(args,unsigned)==3);
+            assert(va_arg(args,int)==0xd3);
+            assert(va_arg(args,int)==0x20);
+            assert(va_arg(args,int)==0x17);
+        }
+        va_end(args);
+        ++sar2_logs;
     }
     if (!strncmp(fmt, "S31_POST_CAP_PREP_RESET_REQUIRED ",
                  sizeof("S31_POST_CAP_PREP_RESET_REQUIRED ")-1)) {
@@ -1450,6 +1483,58 @@ static void writel(u32 value,void *addr)
             fe[0x448/4]^=1;
         if (master_case==MASTER_ROUTE_SECOND && master_stores==2)
             ana[0x20/4]^=1;
+        return;
+    }
+    if (p.worker_sar2_xtal && post_logs) {
+        static const u32 selectors[] = { 0xffff, 0xfeff, 0xffff, 0xf7ff };
+        static const u32 sar2_program[] = { 0x0469, 0x01a50469, 0x0469,
+                                           0x01780369, 0x0369 };
+        static const u32 xtal_reads[] = { 0x0961, 0x0761, 0x0a61 };
+        static const u8 xtal_bytes[] = { 0xd3, 0x20, 0x17 };
+        unsigned sar2_count=sar2_case==SAR2_SKIP ? 1 : ARRAY_SIZE(sar2_program);
+
+        assert(!grant_lost && ana[S31_ANA_CONF2/4]==0x2004);
+        assert(fe[0x1c/4]==(BIT(31)|BIT(18)) && !fe[0x28/4]);
+        ++writes;
+        if (addr==ana+S31_ANA_CONF1/4) {
+            assert(sar2_commands>=sar2_count);
+            assert(sar2_selects<ARRAY_SIZE(selectors) && value==selectors[sar2_selects++]);
+            *(u32 *)addr=value;
+            if (sar2_case==SAR2_BAD_ROUTE && value==0xfeff)
+                ana[S31_ANA_CONF2/4]^=BIT(10);
+            return;
+        }
+        if (sar2_commands<sar2_count) {
+            unsigned step=sar2_commands++;
+
+            assert(addr==ana && ana[S31_ANA_CONF1/4]==0xf7ff);
+            assert(value==sar2_program[step]);
+            if (value & S31_ANA_WR) {
+                if (step==1)
+                    sar2_code=(value>>16) & 255;
+                else
+                    sar2_init=(value>>16) & 255;
+                ana[0]=value;
+            } else {
+                u8 result=step==4 ? sar2_init : sar2_code;
+
+                if ((step==2 && sar2_case==SAR2_BAD_CODE) ||
+                    (step==4 && sar2_case==SAR2_BAD_INIT))
+                    result^=BIT(4);
+                ana[0]=value | ((u32)result<<16);
+            }
+            if (sar2_case==SAR2_SIBLING && step==1)
+                ana[1]^=BIT(16);
+            return;
+        }
+
+        unsigned step=sar2_commands++-sar2_count;
+
+        assert(addr==ana+1 && ana[S31_ANA_CONF1/4]==0xfeff);
+        assert(sar2_selects==2 && step<ARRAY_SIZE(xtal_reads) && value==xtal_reads[step]);
+        ana[1]=value | ((u32)xtal_bytes[step]<<16);
+        if (sar2_case==SAR2_XTAL_GRANT)
+            grant_lost=true;
         return;
     }
     if (p.worker_rfpll_freq && rfpll_logs) {
@@ -2347,6 +2432,10 @@ static void reset(void)
     freq_case=freq_logs=freq_commands=freq_selects=freq_polls=freq_waits=cap_logs=0;
     p.worker_rfpll_cap=p.worker_post_cap=false;
     post_case=post_writes=post_reads=post_fe_writes=post_logs=0;
+    sar2_case=sar2_commands=sar2_selects=sar2_logs=0;
+    sar2_code=0xa0;
+    sar2_init=0x44;
+    p.worker_sar2_xtal=false;
     b.cmd_ram=post_ram;
     b.fe_update=post_fe;
     post_fe[0]=0x88003421;
@@ -2419,7 +2508,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[46]; };
+struct device_node { const char *flags[47]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -2576,6 +2665,14 @@ static void test_bias_profiles(void)
     np.flags[45]=S31_RUNTIME_POST_CAP_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_post_cap && s31_worker_rf_window_ms(&p)==22920);
+    assert(!p.worker_sar2_xtal);
+    np.flags[46]=S31_RUNTIME_SAR2_XTAL_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_sar2_xtal && s31_worker_rf_window_ms(&p)==23320);
+    np.flags[45]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[45]=S31_RUNTIME_POST_CAP_DT;
+    np.flags[46]=NULL;
     np.flags[44]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[45]=NULL;
@@ -2976,7 +3073,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END-1 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END-2 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3166,6 +3263,10 @@ int main(void)
                                     freq_case=scenario-rf_through_rc-FILTER_CASE_COUNT-RFPLL_CASE_COUNT;
                                 if (freq_case>=CAP_CASE_END) {
                                     post_case=freq_case-CAP_CASE_END+1;
+                                    if (post_case>=POST_CASE_END) {
+                                        sar2_case=post_case-POST_CASE_END+1;
+                                        post_case=POST_OK;
+                                    }
                                     freq_case=CAP_LOW;
                                 }
                                 setup_rfpll(frequency ? (freq_case==FREQ_CHGP_FAIL ? RFPLL_TIMEOUT : RFPLL_HIGH) :
@@ -3183,6 +3284,12 @@ int main(void)
                                     if (post_case) {
                                         p.worker_post_cap=true;
                                         r.deadline_ms=25000;
+                                        if (sar2_case) {
+                                            p.worker_sar2_xtal=true;
+                                            r.deadline_ms=25400;
+                                            if (sar2_case==SAR2_SKIP)
+                                                sar2_code=0xb7;
+                                        }
                                     }
                                 }
                                 if (rfpll_case==RFPLL_FILTER_FAIL)
@@ -3284,8 +3391,27 @@ int main(void)
                                        post_case==POST_BAD_RAM ? 21 : 45));
                     assert(post_fe_writes==(post_case==POST_OK ? 4 :
                                            post_case==POST_BAD_FE ? 3 : 0));
-                    assert(master_logs==(post_case==POST_OK));
-                    assert(rc==(post_case==POST_OK ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                    bool prepared=post_case==POST_OK && (!sar2_case || sar2_success());
+
+                    assert(master_logs==prepared);
+                    assert(rc==(prepared ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                    if (sar2_case) {
+                        static const unsigned commands[] = { 0, 8, 4, 3, 5, 6, 2, 5 };
+
+                        assert(sar2_logs==1 && sar2_commands==commands[sar2_case]);
+                        if (sar2_success()) {
+                            assert(sar2_selects==4 && ana[S31_ANA_CONF1/4]==0xf7ff &&
+                                   ana[S31_ANA_CONF2/4]==0x2004);
+                            assert(sar2_code==(sar2_case==SAR2_PROGRAM ? 0xa5 : 0xb7));
+                            assert(sar2_init==(sar2_case==SAR2_PROGRAM ? 0x78 : 0x44));
+                        } else {
+                            assert(sar2_selects==(sar2_case==SAR2_XTAL_GRANT ||
+                                                  sar2_case==SAR2_BAD_ROUTE ? 2 : 0));
+                        }
+                        assert(fe[0x1c/4]==(BIT(31)|BIT(18)) && !fe[0x28/4]);
+                    } else {
+                        assert(!sar2_logs && !sar2_commands && !sar2_selects);
+                    }
                     if (post_case==POST_OK)
                         assert(post_ram[20]==(0x0f62u | ((u32)rfpll_final<<16)) && post_fe[0]==0x88ffff21 &&
                                post_fe[1]==0xa6001200);
@@ -4342,6 +4468,7 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    puts("S31_WORKER_SAR2_XTAL_PREP_MODEL_PASS conditional write, readback, route, guard and passive XTAL");
     puts("S31_WORKER_POST_CAP_PREP_MODEL_PASS 64 RC codes, FE ordering, readback and guard loss");
     printf("S31_WORKER_RFPLL_FREQ_MODEL_PASS %u cases\n", FREQ_CASE_COUNT);
     printf("S31_WORKER_RFPLL_CAP_TRANSFER_MODEL_PASS %u cases\n", CAP_CASE_END-CAP_HIGH);
