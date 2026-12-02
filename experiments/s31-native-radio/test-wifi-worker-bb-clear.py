@@ -249,6 +249,11 @@ static u32 post_ram[45], post_fe[2];
 enum { RX_NONE, RX_OK, RX_DATA_READBACK, RX_CTRL_READBACK, RX_GRANT,
        RX_DEADLINE, RX_FE_GUARD, RX_BB_READBACK, RX_PULSE, RX_SAR2_FAIL, RX_CASE_END };
 static unsigned rx_case, rx_stores, rx_logs;
+enum { ACTIVE_NONE, ACTIVE_OK, ACTIVE_ALREADY_ENABLED, ACTIVE_CLOCK_READBACK,
+       ACTIVE_PULSE_READBACK, ACTIVE_TX_DRIFT, ACTIVE_GRANT, ACTIVE_LEASE,
+       ACTIVE_PHASE, ACTIVE_RESTORE_READBACK, ACTIVE_CASE_END };
+static unsigned active_case, active_stores, active_logs;
+static unsigned active_coverage;
 static u32 rx_agc[0x140/4], rx_bb[0x78/4], rx_bb_a4, rx_fe;
 static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples, freq_edge_logs;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
@@ -438,7 +443,7 @@ struct s31_prepared_bench {
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
-    bool worker_sar2_xtal, worker_rx_bootstrap;
+    bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_clock_on;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
     const char *freq_ana_phase, *freq_ana_boundary;
@@ -738,6 +743,40 @@ static void mock_dev_info(const char *fmt, ...)
             assert(observed==0x2900e448);
         va_end(args);
         ++freq_logs;
+    }
+    if (!strncmp(fmt, "S31_RX_ACTIVE_RESET_REQUIRED ",
+                 sizeof("S31_RX_ACTIVE_RESET_REQUIRED ")-1)) {
+        static const struct {
+            const char *stage;
+            unsigned clocks, gates, edges, samples;
+        } expected[] = {
+            [ACTIVE_OK] = { "final", 2, 2, 2, 2 },
+            [ACTIVE_ALREADY_ENABLED] = { "final", 2, 2, 2, 2 },
+            [ACTIVE_CLOCK_READBACK] = { "clock-enable", 0, 0, 0, 0 },
+            [ACTIVE_PULSE_READBACK] = { "agc-pulse", 1, 1, 0, 0 },
+            [ACTIVE_TX_DRIFT] = { "agc-pulse", 1, 1, 1, 0 },
+            [ACTIVE_GRANT] = { "observe", 1, 1, 2, 1 },
+            [ACTIVE_LEASE] = { "observe", 1, 1, 2, 1 },
+            [ACTIVE_PHASE] = { "observe", 1, 1, 2, 1 },
+            [ACTIVE_RESTORE_READBACK] = { "clock-restore", 1, 2, 2, 2 },
+        };
+        bool success=active_case==ACTIVE_OK || active_case==ACTIVE_ALREADY_ENABLED;
+        va_list args;
+
+        assert(active_case && rx_logs==1 && !active_logs && !master_logs);
+        va_start(args,fmt);
+        assert(va_arg(args,u64)==r.session.lease.live.generation);
+        assert(!strcmp(va_arg(args,const char *),success ? "restored" : "failed"));
+        assert(!strcmp(va_arg(args,const char *),expected[active_case].stage));
+        assert(va_arg(args,unsigned)==expected[active_case].clocks);
+        assert(va_arg(args,unsigned)==expected[active_case].gates);
+        assert(va_arg(args,unsigned)==expected[active_case].edges);
+        assert(va_arg(args,unsigned)==expected[active_case].samples);
+        assert(va_arg(args,u32)==(active_case==ACTIVE_ALREADY_ENABLED ? 0x92222345 : 0xb2222345));
+        assert(va_arg(args,u32)==0x92222345);
+        assert(va_arg(args,u32)==0x3256cf01);
+        va_end(args);
+        ++active_logs;
     }
     if (!strncmp(fmt, "S31_RX_BOOTSTRAP_RESET_REQUIRED ",
                  sizeof("S31_RX_BOOTSTRAP_RESET_REQUIRED ")-1)) {
@@ -1130,6 +1169,16 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+    if (active_case && rx_logs) {
+        if (addr==&fe[0x890/4] &&
+            ((active_case==ACTIVE_CLOCK_READBACK && active_stores==1) ||
+             (active_case==ACTIVE_RESTORE_READBACK && active_stores==6)))
+            return fe[0x890/4] ^ BIT(14);
+        if (addr==&rx_agc[0x30/4])
+            return rx_agc[0x30/4];
+        if (addr==&rx_agc[0x2c/4] && active_case==ACTIVE_PULSE_READBACK && active_stores==3)
+            return rx_agc[0x2c/4] ^ BIT(23);
+    }
     if (p.worker_rx_bootstrap) {
         if (addr==&fe[0x844/4])
             return fe[0x844/4] ^ (rx_case==RX_CTRL_READBACK && rx_stores==4 ? BIT(24) : 0);
@@ -1450,6 +1499,26 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (active_case && rx_logs) {
+        const struct { u32 *addr, value; } steps[] = {
+            { &fe[0x890/4], 0x0080ca50 },
+            { &rx_agc[0x30/4], 0x92222345 },
+            { &rx_agc[0x2c/4], 0x32d6cf01 },
+            { &rx_agc[0x2c/4], 0x3256cf01 },
+            { &rx_agc[0x30/4], active_case==ACTIVE_ALREADY_ENABLED ? 0x92222345 : 0xb2222345 },
+            { &fe[0x890/4], 0x00800a50 },
+        };
+        unsigned n=active_stores++;
+
+        assert(n<ARRAY_SIZE(steps) && addr==steps[n].addr && value==steps[n].value);
+        assert(!grant_lost && now<r.deadline_ms && !sys[0x18/4]);
+        assert(!(fe[0x890/4] & 0x30000) && (fe[0x890/4] & 0xf00)==0xa00);
+        assert(fe[0x1c/4]==(BIT(31)|BIT(18)) && !fe[0x28/4]);
+        *(u32 *)addr=value;
+        if (active_case==ACTIVE_TX_DRIFT && n==2)
+            fe[0x890/4]|=BIT(16);
+        return;
+    }
     if (p.worker_rx_bootstrap && sar2_logs) {
         static const u32 gain[] = { 0x40200000, 0xe2010080, 0xfe };
         unsigned n=rx_stores++;
@@ -2415,6 +2484,17 @@ static void udelay(unsigned usec){
 }
 static void usleep_range(unsigned min,unsigned max)
 {
+    if (active_case && rx_logs) {
+        assert(min==20000 && max==21000 && active_stores==4);
+        now_us+=min;
+        if (active_case==ACTIVE_GRANT)
+            grant_lost=true;
+        if (active_case==ACTIVE_LEASE)
+            now=r.deadline_ms;
+        if (active_case==ACTIVE_PHASE)
+            now_us+=250000;
+        return;
+    }
     if (measure_case && measure_stores>=5 && min>=300) {
         unsigned sample=measure_sleeps++;
 
@@ -2518,7 +2598,9 @@ static void reset(void)
     sar2_code=0xa0;
     sar2_init=0x44;
     p.worker_sar2_xtal=p.worker_rx_bootstrap=false;
+    p.worker_rx_active=p.worker_rx_clock_on=false;
     rx_case=rx_stores=rx_logs=0;
+    active_case=active_stores=active_logs=0;
     for (unsigned i=0;i<ARRAY_SIZE(rx_agc);i++)
         rx_agc[i]=0x92222345;
     rx_agc[0x02c/4]=0x1256a501;
@@ -2601,7 +2683,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[48]; };
+struct device_node { const char *flags[49]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -2764,7 +2846,12 @@ static void test_bias_profiles(void)
     np.flags[46]=S31_RUNTIME_SAR2_XTAL_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_sar2_xtal && p.worker_rx_bootstrap && s31_worker_rf_window_ms(&p)==27320);
+    np.flags[48]=S31_RUNTIME_RX_ACTIVE_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rx_active && s31_worker_rf_window_ms(&p)==27570);
     np.flags[47]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[48]=NULL;
     assert(!s31_worker_register(&claims,&np));
     assert(!p.worker_rx_bootstrap && s31_worker_rf_window_ms(&p)==23320);
     np.flags[45]=NULL;
@@ -3171,7 +3258,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END-3 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END-4 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3365,6 +3452,10 @@ int main(void)
                                         sar2_case=post_case-POST_CASE_END+1;
                                         if (sar2_case>=SAR2_CASE_END) {
                                             rx_case=sar2_case-SAR2_CASE_END+1;
+                                            if (rx_case>=RX_CASE_END) {
+                                                active_case=rx_case-RX_CASE_END+1;
+                                                rx_case=RX_OK;
+                                            }
                                             sar2_case=rx_case==RX_SAR2_FAIL ? SAR2_BAD_CODE : SAR2_PROGRAM;
                                         }
                                         post_case=POST_OK;
@@ -3392,6 +3483,12 @@ int main(void)
                                             if (rx_case) {
                                                 p.worker_rx_bootstrap=true;
                                                 r.deadline_ms=29400;
+                                                if (active_case) {
+                                                    p.worker_rx_active=true;
+                                                    r.deadline_ms=29650;
+                                                    if (active_case!=ACTIVE_ALREADY_ENABLED)
+                                                        rx_agc[0x30/4]|=BIT(29);
+                                                }
                                                 fe[0x844/4]=0xabc12345;
                                                 if (rx_case==RX_PULSE)
                                                     rx_agc[0x02c/4]|=BIT(23);
@@ -3514,6 +3611,29 @@ int main(void)
                         assert(rx_logs==(rx_case!=RX_SAR2_FAIL));
                         assert(rx_stores==stores[rx_case]);
                         prepared=prepared && rx_case==RX_OK;
+                    }
+                    if (active_case) {
+                        static const unsigned stores[] = {
+                            [ACTIVE_OK] = 6, [ACTIVE_ALREADY_ENABLED] = 6,
+                            [ACTIVE_CLOCK_READBACK] = 1, [ACTIVE_PULSE_READBACK] = 3,
+                            [ACTIVE_TX_DRIFT] = 3, [ACTIVE_GRANT] = 4,
+                            [ACTIVE_LEASE] = 4, [ACTIVE_PHASE] = 4,
+                            [ACTIVE_RESTORE_READBACK] = 6,
+                        };
+                        bool success=active_case==ACTIVE_OK || active_case==ACTIVE_ALREADY_ENABLED;
+
+                        assert(active_logs==1 && active_stores==stores[active_case]);
+                        assert(!(active_coverage & BIT(active_case)));
+                        active_coverage |= BIT(active_case);
+                        if (success) {
+                            assert(fe[0x890/4]==0x00800a50 && !p.worker_rx_clock_on);
+                            assert(rx_agc[0x30/4]==(active_case==ACTIVE_ALREADY_ENABLED ?
+                                                   0x92222345 : 0xb2222345));
+                            assert(rx_agc[0x2c/4]==0x3256cf01);
+                        } else {
+                            assert(p.worker_rx_clock_on==(active_case!=ACTIVE_CLOCK_READBACK));
+                        }
+                        prepared=prepared && success;
                     }
                     assert(master_logs==prepared);
                     assert(rc==(prepared ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
@@ -4591,6 +4711,9 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(active_coverage==GENMASK(ACTIVE_CASE_END-1, 1));
+    printf("S31_WORKER_RX_ACTIVE_MODEL_PASS %u cases, exact inverse and quarantine\n",
+           ACTIVE_CASE_END-1);
     puts("S31_WORKER_RX_BOOTSTRAP_MODEL_PASS exact stores, strobe self-clear, readback and guard failures");
     puts("S31_WORKER_SAR2_XTAL_PREP_MODEL_PASS conditional write, readback, route, guard and passive XTAL");
     puts("S31_WORKER_POST_CAP_PREP_MODEL_PASS 64 RC codes, FE ordering, readback and guard loss");
