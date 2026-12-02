@@ -233,6 +233,9 @@ enum {
 static unsigned freq_case, freq_logs, freq_commands, freq_selects, freq_polls, freq_waits;
 static bool freq_busy;
 static unsigned cap_logs;
+enum { POST_NONE, POST_OK, POST_BAD_RAM, POST_GUARD, POST_BAD_FE, POST_CASE_END };
+static unsigned post_case, post_writes, post_reads, post_fe_writes, post_logs;
+static u32 post_ram[45], post_fe[2];
 static unsigned freq_refusal_writes, freq_ana_fault_logs, freq_ana_samples, freq_edge_logs;
 static u8 freq_rf[16], freq_sdm[7], freq_status[32];
 
@@ -405,7 +408,7 @@ struct s31_runtime {
     struct s31_prepared_session session;
     u64 deadline_ms, serviced_ms, started_ms;
 };
-struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens; unsigned sar_checks;};
+struct backend {void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
@@ -420,6 +423,7 @@ struct s31_prepared_bench {
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
+    bool worker_post_cap;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
     const char *freq_ana_phase, *freq_ana_boundary;
@@ -705,6 +709,23 @@ static void mock_dev_info(const char *fmt, ...)
             assert(observed==0x2900e448);
         va_end(args);
         ++freq_logs;
+    }
+    if (!strncmp(fmt, "S31_POST_CAP_PREP_RESET_REQUIRED ",
+                 sizeof("S31_POST_CAP_PREP_RESET_REQUIRED ")-1)) {
+        va_list args;
+        const char *stage = post_case==POST_OK ? "final" :
+                            post_case==POST_BAD_FE ? "fe-dac" :
+                            post_case==POST_BAD_RAM ? "ram-readback" : "ram-store";
+
+        assert(post_case && cap_logs==1 && !post_logs && !master_logs);
+        va_start(args,fmt);
+        assert(va_arg(args,u64)==1);
+        assert(!strcmp(va_arg(args,const char *),post_case==POST_OK ? "prepared" : "failed"));
+        assert(!strcmp(va_arg(args,const char *),stage));
+        assert(va_arg(args,unsigned)==post_writes);
+        assert(va_arg(args,unsigned)==post_reads-(post_case==POST_BAD_RAM));
+        va_end(args);
+        ++post_logs;
     }
     if (!strncmp(fmt, "S31_RFPLL_CAP_TRANSFER_RESET_REQUIRED ",
                  sizeof("S31_RFPLL_CAP_TRANSFER_RESET_REQUIRED ")-1)) {
@@ -1038,6 +1059,19 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 
 static u32 readl(void *addr)
 {
+    if (p.worker_post_cap) {
+        for (unsigned i=0;i<ARRAY_SIZE(post_ram);i++) {
+            if (addr!=&post_ram[i])
+                continue;
+            assert(post_writes==45 && !post_fe_writes && i==post_reads++);
+            return post_ram[i] ^ (post_case==POST_BAD_RAM && i==20);
+        }
+        if (addr==&post_fe[0] || addr==&post_fe[1]) {
+            assert(post_reads==45);
+            return *(u32 *)addr;
+        }
+    }
+
 if (addr==&measure_ctrl || addr==&measure_clk || addr==&measure_int ||
     addr==&measure_wake || addr==&measure_rate) {
     unsigned read=measure_bank_reads++;
@@ -1334,6 +1368,31 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (p.worker_post_cap) {
+        for (unsigned i=0;i<ARRAY_SIZE(post_ram);i++) {
+            if (addr!=&post_ram[i])
+                continue;
+            assert(cap_logs==1 && !grant_lost && !post_reads && !post_fe_writes);
+            assert(ana[0x1c/4]==0xf7ff && fe[0x1c/4]==(BIT(31)|BIT(18)) &&
+                   !fe[0x28/4]);
+            assert(i==post_writes++);
+            post_ram[i]=value;
+            if (post_case==POST_GUARD && post_writes==12)
+                grant_lost=true;
+            return;
+        }
+        if (addr==&post_fe[0] || addr==&post_fe[1]) {
+            static const u32 steps[]={0xa2001200,0xa6001200,0x88ff3421,0x88ffff21};
+            unsigned step=post_fe_writes++;
+
+            assert(!grant_lost && post_reads==45 && step<ARRAY_SIZE(steps));
+            assert(addr==&post_fe[step<2] && value==steps[step]);
+            if (post_case!=POST_BAD_FE || step!=2)
+                *(u32 *)addr=value;
+            return;
+        }
+    }
+
     if (addr==&model_tsens_clk || addr==&measure_ctrl || addr==&measure_clk ||
         addr==&measure_int || addr==&measure_wake || addr==&measure_rate) {
         static u32 *const regs[]={
@@ -2286,7 +2345,12 @@ static void reset(void)
     p.freq_ana_observed=p.freq_ana_verified=p.freq_ana_command=0;
     p.freq_ana_phase=p.freq_ana_boundary=NULL;
     freq_case=freq_logs=freq_commands=freq_selects=freq_polls=freq_waits=cap_logs=0;
-    p.worker_rfpll_cap=false;
+    p.worker_rfpll_cap=p.worker_post_cap=false;
+    post_case=post_writes=post_reads=post_fe_writes=post_logs=0;
+    b.cmd_ram=post_ram;
+    b.fe_update=post_fe;
+    post_fe[0]=0x88003421;
+    post_fe[1]=0xa0001200;
     freq_busy=false;
     freq_refusal_writes=freq_ana_fault_logs=freq_ana_samples=freq_edge_logs=0;
     memcpy(freq_rf,(u8[16]){[0]=0x68,[2]=0x40,[5]=0x99,[7]=0x86,
@@ -2355,7 +2419,7 @@ dt_mock=r"""
 #define IS_ENABLED(config) (0 || !strcmp(#config,"CONFIG_RISCV_EXPERIMENTAL_F_ONLY") || \
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS"))
-struct device_node { const char *flags[45]; };
+struct device_node { const char *flags[46]; };
 struct device { struct device_node *of_node; };
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -2509,7 +2573,12 @@ static void test_bias_profiles(void)
     np.flags[43]=S31_RUNTIME_RFPLL_FREQ_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_rfpll_freq && p.worker_rfpll_cap && s31_worker_rf_window_ms(&p)==20920);
+    np.flags[45]=S31_RUNTIME_POST_CAP_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_post_cap && s31_worker_rf_window_ms(&p)==22920);
     np.flags[44]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[45]=NULL;
     np.flags[42]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[42]=S31_RUNTIME_RFPLL_DT;
@@ -2907,7 +2976,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END-1 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3095,6 +3164,10 @@ int main(void)
                             if (rfpll) {
                                 if (frequency)
                                     freq_case=scenario-rf_through_rc-FILTER_CASE_COUNT-RFPLL_CASE_COUNT;
+                                if (freq_case>=CAP_CASE_END) {
+                                    post_case=freq_case-CAP_CASE_END+1;
+                                    freq_case=CAP_LOW;
+                                }
                                 setup_rfpll(frequency ? (freq_case==FREQ_CHGP_FAIL ? RFPLL_TIMEOUT : RFPLL_HIGH) :
                                             scenario-rf_through_rc-FILTER_CASE_COUNT);
                                 p.worker_rfpll=true;
@@ -3107,6 +3180,10 @@ int main(void)
                                     if (freq_case==CAP_TSENS_FF)
                                         measure_case=MEASURE_MIXED_EXTREME;
                                     r.deadline_ms=freq_case==FREQ_SHORT ? 20920 : 23000;
+                                    if (post_case) {
+                                        p.worker_post_cap=true;
+                                        r.deadline_ms=25000;
+                                    }
                                 }
                                 if (rfpll_case==RFPLL_FILTER_FAIL)
                                     filter_case=FILTER_READBACK;
@@ -3200,6 +3277,24 @@ int main(void)
                 unsigned stopped=writes;
                 unsigned programmed=ARRAY_SIZE(freq_program);
 
+                if (post_case) {
+                    assert(post_logs==1 && cap_logs==1 && freq_logs==1);
+                    assert(post_writes==(post_case==POST_GUARD ? 12 : 45));
+                    assert(post_reads==(post_case==POST_GUARD ? 0 :
+                                       post_case==POST_BAD_RAM ? 21 : 45));
+                    assert(post_fe_writes==(post_case==POST_OK ? 4 :
+                                           post_case==POST_BAD_FE ? 3 : 0));
+                    assert(master_logs==(post_case==POST_OK));
+                    assert(rc==(post_case==POST_OK ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                    if (post_case==POST_OK)
+                        assert(post_ram[20]==(0x0f62u | ((u32)rfpll_final<<16)) && post_fe[0]==0x88ffff21 &&
+                               post_fe[1]==0xa6001200);
+                    assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
+                    assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO);
+                    assert(writes==stopped && post_logs==1);
+                    continue;
+                }
+                assert(!post_writes && !post_reads && !post_fe_writes && !post_logs);
                 if (freq_case>=CAP_TSENS_FF) {
                     assert(rc==-EIO && !rc_logs && !rfpll_logs && !freq_logs && !freq_commands);
                     assert(!cap_logs && !master_logs && s31_icg_bench_fault);
@@ -4224,6 +4319,30 @@ int main(void)
     puts("S31_WORKER_BIAS_BIT1_MODEL_PASS fixed transition, full checks and quarantine");
     printf("S31_WORKER_MASTER_TERMINAL_MODEL_PASS %u cases, pinned before store and no replay\n",
            MASTER_CASE_COUNT);
+    for (unsigned code=0;code<64;code++) {
+        struct s31_rc_trial trial={.chgp=(u8)(code*3+1)};
+        u32 words[45];
+        const u32 prefix[]={
+            0x070267,0x01016b,0x73026b,0xba036b,0x88046b,0x01056b,0x11066b,0xfd076b,
+            0xbb086b,0x02096b,0x080a6b,0x040b6b,0xa70c6b,0x7a0d6b,0xf40e6b,0x810f6b,
+            0x680062,0xa80462,0x440b62,0x0a0d62,0x000f62,0x081562,0x700266,0x270267,
+        };
+
+        s31_worker_rc_params(code,trial.params);
+        s31_worker_cmd_words(&trial,words);
+        for (unsigned i=0;i<ARRAY_SIZE(prefix);i++)
+            assert(words[i]==(prefix[i] | (i==20 ? (u32)trial.chgp<<16 : 0)));
+        filter_expected_count=filter_changed=0;
+        setup_filter(code);
+        for (unsigned i=0;i<ARRAY_SIZE(filter_order);i++) {
+            unsigned index=24+(i+8)%18;
+            u32 value=filter_values[i]+(i==4 || i==5 ? 2 : 0);
+
+            assert(words[index]==((value<<16) | (filter_order[i]<<8) | 0x67));
+        }
+        assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
+    }
+    puts("S31_WORKER_POST_CAP_PREP_MODEL_PASS 64 RC codes, FE ordering, readback and guard loss");
     printf("S31_WORKER_RFPLL_FREQ_MODEL_PASS %u cases\n", FREQ_CASE_COUNT);
     printf("S31_WORKER_RFPLL_CAP_TRANSFER_MODEL_PASS %u cases\n", CAP_CASE_END-CAP_HIGH);
     printf("S31_WORKER_RFPLL_CHGP_MODEL_PASS %u cases including all 32 result codes\n",
