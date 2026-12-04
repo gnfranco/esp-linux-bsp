@@ -10,7 +10,8 @@ root=pathlib.Path(sys.argv[1])
 source=(root/"drivers/soc/esp32s31-wifi-irq.c").read_text()
 runtime=(root/"drivers/soc/esp32s31-wifi-runtime.h").read_text()
 snapshot_ms="\n".join(line for line in runtime.splitlines()
-                      if line.startswith(("#define S31_MAC_POLICY_MS ", "#define S31_MAC_TX_MS ")))
+                      if line.startswith(("#define S31_MAC_POLICY_MS ", "#define S31_MAC_TX_MS ",
+                                          "#define S31_MAC_RESPONSE_MS ")))
 uapi=(root/"include/uapi/linux/esp32s31-phy-worker.h").read_text()
 fn=source[source.index("static const u32 s31_fe_states[]"):source.index("static int s31_runtime_clock_arm(")]+source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
 ana_defs=source[source.index("#define S31_ANA_DATE"):source.index("static bool s31_ana_idle(")]
@@ -488,24 +489,34 @@ static const unsigned tx_addrs[] = {
     0x20104d70, 0x20104d60, 0x20104d50, 0x20104d40, 0x20104d30,
     0x20104c00, 0x20104cac,
 };
+static const unsigned response_addrs[] = {
+    0x20104004, 0x2010400c, 0x20104014, 0x20104060, 0x20104068, 0x20104070, 0x20104ca0,
+};
 enum {
     POLICY_NONE, POLICY_OK, POLICY_UNSTABLE, POLICY_ONES, POLICY_CLAIM, POLICY_MAP,
     POLICY_RX_ENABLED, POLICY_LOCAL, POLICY_LEASE, POLICY_GUARD,
     POLICY_END=POLICY_GUARD+2*ARRAY_SIZE(policy_addrs)+1,
-    TX_BLOCKED=POLICY_GUARD+2*ARRAY_SIZE(tx_addrs)+1, TX_END
+    TX_BLOCKED=POLICY_GUARD+2*ARRAY_SIZE(tx_addrs)+1, TX_END,
+    RESPONSE_BLOCKED_TX=POLICY_GUARD+2*ARRAY_SIZE(response_addrs)+1,
+    RESPONSE_BLOCKED_POLICY, RESPONSE_GRANT, RESPONSE_EXPIRED, RESPONSE_END
 };
 static unsigned policy_case, policy_reads, policy_ctrl_reads, policy_next;
 static unsigned policy_word_logs, policy_summary_logs, policy_coverage;
 static bool policy_claimed, policy_mapped, policy_started;
 static unsigned tx_case, tx_coverage;
-static bool tx_phase;
+static bool tx_phase, response_phase;
+static unsigned response_case, response_coverage;
 static u32 policy_reg;
 static unsigned snapshot_count(void)
 {
+    if (response_phase)
+        return ARRAY_SIZE(response_addrs);
     return tx_phase ? ARRAY_SIZE(tx_addrs) : ARRAY_SIZE(policy_addrs);
 }
 static unsigned snapshot_addr(unsigned index)
 {
+    if (response_phase)
+        return response_addrs[index];
     return tx_phase ? tx_addrs[index] : policy_addrs[index];
 }
 static u32 policy_value(unsigned index)
@@ -633,7 +644,7 @@ struct s31_prepared_bench {
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
     bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_dma, worker_rx_clock_on;
-    bool worker_mac_rx, worker_mac_policy, worker_mac_tx;
+    bool worker_mac_rx, worker_mac_policy, worker_mac_tx, worker_mac_response;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
@@ -750,7 +761,8 @@ static const u32 pbus_store_words[]={
 static void mock_dev_info(const char *fmt, ...)
 {
     if (!strncmp(fmt, "S31_MAC_POLICY_WORD ", sizeof("S31_MAC_POLICY_WORD ")-1) ||
-        !strncmp(fmt, "S31_MAC_TX_WORD ", sizeof("S31_MAC_TX_WORD ")-1)) {
+        !strncmp(fmt, "S31_MAC_TX_WORD ", sizeof("S31_MAC_TX_WORD ")-1) ||
+        !strncmp(fmt, "S31_MAC_RESPONSE_WORD ", sizeof("S31_MAC_RESPONSE_WORD ")-1)) {
         unsigned long long generation;
         unsigned addr, reads, first, second;
         unsigned index=policy_word_logs++;
@@ -761,8 +773,9 @@ static void mock_dev_info(const char *fmt, ...)
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
         assert(policy_case && mac_logs==1 && !policy_claimed && !policy_mapped);
-        assert(!strncmp(line,tx_phase ? "S31_MAC_TX_WORD " : "S31_MAC_POLICY_WORD ",
-                        tx_phase ? sizeof("S31_MAC_TX_WORD ")-1 : sizeof("S31_MAC_POLICY_WORD ")-1));
+        const char *prefix=response_phase ? "S31_MAC_RESPONSE_WORD " :
+            tx_phase ? "S31_MAC_TX_WORD " : "S31_MAC_POLICY_WORD ";
+        assert(!strncmp(line,prefix,strlen(prefix)));
         assert(sscanf(strchr(line,' ')," generation=%llu addr=%x reads=%u pair=%x/%x",
                       &generation,&addr,&reads,&first,&second)==5);
         assert(generation==1 && index<snapshot_count() && addr==snapshot_addr(index));
@@ -771,7 +784,15 @@ static void mock_dev_info(const char *fmt, ...)
         assert(first==(!reads || (fault && policy_case==POLICY_ONES) ? U32_MAX : policy_value(index)));
         assert(second==(reads<2 || (fault && policy_case==POLICY_ONES) ? U32_MAX :
                         policy_value(index) ^ (fault && policy_case==POLICY_UNSTABLE)));
-        if (tx_phase) {
+        if (response_phase) {
+            int q;
+            char field[32];
+
+            assert(sscanf(strstr(line," q=")," q=%d field=%31s",&q,field)==2);
+            assert(q==(index<6 ? (int)(index%3) : -1));
+            assert(!strcmp(field,index<3 ? "policy_bits_30_31" :
+                                index<6 ? "policy_bit_16" : "ack_test_bits_0_1"));
+        } else if (tx_phase) {
             int q, valid, enabled;
             bool pair=index<5 && reads==2 && first!=U32_MAX && first==second;
 
@@ -782,7 +803,7 @@ static void mock_dev_info(const char *fmt, ...)
             assert(enabled==(pair ? (int)!!(first & BIT(31)) : -1));
         }
     }
-    if (!strncmp(fmt,"S31_MAC_POLICY_RESET_REQUIRED ",sizeof("S31_MAC_POLICY_RESET_REQUIRED ")-1) ||
+    if (!strcmp(fmt,"%s_RESET_REQUIRED generation=%llu outcome=%s stage=%s completed=%u total=%zu\n") ||
         !strncmp(fmt,"S31_MAC_TX_RESET_REQUIRED ",sizeof("S31_MAC_TX_RESET_REQUIRED ")-1)) {
         const char *stage=policy_case==POLICY_OK ? "stable" :
             policy_case==POLICY_CLAIM ? "claim" : policy_case==POLICY_MAP ? "map" :
@@ -797,16 +818,28 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
-        assert(!strncmp(line,tx_phase ? "S31_MAC_TX_RESET_REQUIRED " : "S31_MAC_POLICY_RESET_REQUIRED ",
-                        tx_phase ? sizeof("S31_MAC_TX_RESET_REQUIRED ")-1 : sizeof("S31_MAC_POLICY_RESET_REQUIRED ")-1));
+        const char *prefix=response_phase ? "S31_MAC_RESPONSE_RESET_REQUIRED " :
+            tx_phase ? "S31_MAC_TX_RESET_REQUIRED " : "S31_MAC_POLICY_RESET_REQUIRED ";
+        assert(!strncmp(line,prefix,strlen(prefix)));
         assert(sscanf(strchr(line,' ')," generation=%llu outcome=%15s stage=%15s completed=%u total=%u",
                       &generation,outcome,observed_stage,&completed,&total)==5);
         assert(generation==1 && total==snapshot_count() && policy_word_logs==total && !policy_summary_logs++);
         assert(!strcmp(outcome,policy_case==POLICY_OK ? "observed" : "failed"));
         assert(!strcmp(observed_stage,stage));
         assert(completed==policy_reads/2-(policy_case==POLICY_ONES || policy_case==POLICY_UNSTABLE));
-        if (tx_phase) {
+        if (response_phase) {
+            assert(!strstr(line,"inventory="));
+        } else if (tx_phase) {
             assert(strstr(line,"inventory=partial"));
+            if (response_case && response_case!=RESPONSE_BLOCKED_TX) {
+                assert(policy_case==POLICY_OK && policy_reads==2*ARRAY_SIZE(tx_addrs));
+                response_phase=true;
+                policy_case=response_case>=RESPONSE_GRANT ? POLICY_GUARD+1 : response_case;
+                policy_reads=policy_ctrl_reads=policy_next=policy_word_logs=policy_summary_logs=0;
+                policy_started=false;
+                if (response_case==POLICY_LEASE)
+                    now=r.deadline_ms-S31_MAC_RESPONSE_MS;
+            }
         } else if (tx_case && tx_case!=TX_BLOCKED) {
             assert(policy_case==POLICY_OK && policy_reads==2*ARRAY_SIZE(policy_addrs));
             tx_phase=true;
@@ -1514,13 +1547,20 @@ static int regmap_read(void *map, unsigned offset, u32 *value)
 static u32 readl(void *addr)
 {
     if (policy_started && addr==sys+0x14/4 && policy_case>=POLICY_GUARD &&
-        policy_reads==policy_case-POLICY_GUARD)
+        policy_reads==policy_case-POLICY_GUARD &&
+        (!response_phase || response_case<RESPONSE_GRANT))
         return sys[0x14/4] | BIT(9);
     if (addr==&policy_reg) {
         assert(policy_claimed && policy_mapped && policy_reads/2==policy_next);
         assert(policy_ctrl_reads==2*(policy_reads+1) && mac_stores==7);
         assert(mac_regs[0]==MAC_DISABLED_CTRL && mac_regs[1]==MAC_ORIGINAL_BASE);
         ++policy_reads;
+        if (response_phase && policy_reads==1) {
+            if (response_case==RESPONSE_GRANT)
+                grant_lost=true;
+            if (response_case==RESPONSE_EXPIRED)
+                now=r.deadline_ms;
+        }
         if (policy_case==POLICY_ONES && policy_next==(tx_phase ? 1 : 0))
             return U32_MAX;
         return policy_value(policy_next) ^
@@ -3127,9 +3167,9 @@ static void reset(void)
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
     p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=p.worker_mac_rx=false;
-    p.worker_mac_policy=p.worker_mac_tx=false;
-    tx_case=0;
-    tx_phase=false;
+    p.worker_mac_policy=p.worker_mac_tx=p.worker_mac_response=false;
+    tx_case=response_case=0;
+    tx_phase=response_phase=false;
     mac_case=mac_claims=mac_maps=mac_reads=mac_stores=mac_logs=0;
     policy_case=policy_reads=policy_ctrl_reads=policy_next=policy_word_logs=policy_summary_logs=0;
     policy_claimed=policy_mapped=policy_started=false;
@@ -3225,7 +3265,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[55]; };
+struct device_node { const char *flags[56]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -3407,9 +3447,15 @@ static void test_bias_profiles(void)
     np.flags[53]=S31_RUNTIME_MAC_POLICY_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_policy && p.worker_mac_tx && s31_worker_rf_window_ms(&p)==33070);
-    np.flags[54]=NULL;
+    np.flags[55]=S31_RUNTIME_MAC_RESPONSE_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_mac_policy && !p.worker_mac_tx && s31_worker_rf_window_ms(&p)==32070);
+    assert(p.worker_mac_response && s31_worker_rf_window_ms(&p)==34070);
+    np.flags[54]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[55]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_policy && !p.worker_mac_tx && !p.worker_mac_response &&
+           s31_worker_rf_window_ms(&p)==32070);
     np.flags[52]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[52]=S31_RUNTIME_MAC_RX_DT;
@@ -3845,7 +3891,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END-8 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END-9 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -4050,6 +4096,11 @@ int main(void)
                                                             policy_case=mac_case-MAC_END+1;
                                                             if (policy_case>=POLICY_END) {
                                                                 tx_case=policy_case-POLICY_END+1;
+                                                                if (tx_case>=TX_END) {
+                                                                    response_case=tx_case-TX_END+1;
+                                                                    tx_case=response_case==RESPONSE_BLOCKED_TX ? POLICY_UNSTABLE :
+                                                                        response_case==RESPONSE_BLOCKED_POLICY ? TX_BLOCKED : POLICY_OK;
+                                                                }
                                                                 policy_case=tx_case==TX_BLOCKED ?
                                                                     POLICY_UNSTABLE : POLICY_OK;
                                                             }
@@ -4106,6 +4157,10 @@ int main(void)
                                                             if (tx_case) {
                                                                 p.worker_mac_tx=true;
                                                                 r.deadline_ms+=S31_MAC_TX_MS;
+                                                                if (response_case) {
+                                                                    p.worker_mac_response=true;
+                                                                    r.deadline_ms+=S31_MAC_RESPONSE_MS;
+                                                                }
                                                             }
                                                         }
                                                         sys[0x14/4]=mac_case==MAC_GUARD ?
@@ -4337,7 +4392,11 @@ int main(void)
                             assert(policy_reads==expected_reads && policy_summary_logs==1);
                             assert(!policy_claimed && !policy_mapped && dma_frees==1);
                             assert(tx_phase==(tx_case && tx_case!=TX_BLOCKED));
-                            if (tx_case)
+                            assert(response_phase==(response_case && response_case!=RESPONSE_BLOCKED_TX &&
+                                                    response_case!=RESPONSE_BLOCKED_POLICY));
+                            if (response_case)
+                                response_coverage|=BIT(response_case);
+                            else if (tx_case)
                                 tx_coverage|=BIT(tx_case);
                             else
                                 policy_coverage|=BIT(policy_case);
@@ -5422,6 +5481,9 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(response_coverage==GENMASK(RESPONSE_END-1, 1));
+    printf("S31_WORKER_MAC_RESPONSE_MODEL_PASS %u cases, exact reads, release and terminal handling\n",
+           RESPONSE_END-1);
     assert(tx_coverage==GENMASK(TX_END-1, 1));
     printf("S31_WORKER_MAC_TX_MODEL_PASS %u cases, exact reads, release and terminal handling\n", TX_END-1);
     assert(policy_coverage==GENMASK(POLICY_END-1, 1));
