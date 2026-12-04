@@ -48,32 +48,37 @@ both physical IRQ masks.
    without a store. Require two exact full-word reads of each window
    register. A different `c68` mask readback stops the trial and logs
    both samples. This base trial leaves `0x2010407c` alone.
-4. Recheck the original base and disabled control, then store the
-   actual coherent DMA handle and verify it twice. Recheck disabled
-   control, restore base `00800000`, verify it twice and verify
-   disabled control again. Pin the DMA allocation from the first base
-   store until the original base and disabled control are verified.
+4. Recheck the original base, disabled control and guard, then store the
+   full coherent DMA handle and sample the base twice. Accept a stable
+   exact handle readback or the specific D51 observation described below.
+   Both paths require fresh `2f000000/2f000000` reads of `c70` and the
+   handle's upper 12 bits must agree. Recheck disabled control and the
+   guard before writing the exact original base `00800000`. Require two
+   exact inverse reads and verify disabled control again.
 5. Verify the unchanged `c70` and restore `c6c` and `c68` in reverse
    order, with two exact full-word readbacks for each. Verify disabled
-   control at completion. RX remains disabled until the host reboots
-   the platform through the existing terminal reset-required flow.
+   control and the guard at completion. RX remains disabled until the
+   host reboots the platform through the existing terminal reset-required
+   flow.
 
-Any failed check stops the sequence and reports the stage. An uncertain
-base exposure or restoration keeps the DMA allocation pinned until
-reboot. A window failure before exposure or after verified base
-restoration allows the DMA allocation to be freed. The terminal owner
-follows its existing quarantine path. The procedure accesses event status
+Any failed check stops the sequence without further stores and reports the
+stage. The DMA allocation is pinned from the first base store through
+successful completion of the inverse, window restoration and final guard.
+A failure in that interval keeps the allocation pinned until reboot. The
+terminal owner follows its existing quarantine path. The procedure accesses event status
 only for the initial snapshot and leaves reload, event clear, the MAC core
 clock, TX and ACK controls untouched.
 
 `S31_MAC_RX_PREP` reports the snapshot. `S31_MAC_RX_BASE` reports
-the forward and inverse base values, control and pin state.
+the forward and inverse base values, control and pin state. D52 also
+reports `encoding=exact` or `encoding=d51-observed` once the forward
+checks qualify the inverse, with `encoding=unverified` before that
+point, and preserves both fresh `forward_c70` samples.
 `S31_MAC_RX_WINDOW` reports both window samples at the last window
 check, including on failure. The sentinel `ffffffff` also marks
-unsampled slots. A passing run reports `stage=restored`, both forward
-reads equal to the DMA handle, both inverse reads `00800000`, both
-control reads `0005b000`, `pinned=0` and `armed=0`. The revised
-procedure was tested in stage 49; see the result below.
+unsampled slots. A passing D52 run reports `stage=restored`, the qualifying
+forward pair and encoding, both inverse reads `00800000`, both control
+reads `0005b000`, `pinned=0` and `armed=0`.
 
 ## Stage 49 physical result (recovered after site power outage)
 
@@ -124,13 +129,10 @@ Observed:
 - RESTORE_FULL_16MIB_DIGEST_PASS, RESTORED_RUNTIME_PASS, UART_FREE
 - FINAL_STATUS=1
 
-The readback is consistent with a low-address field and a separate
-high-address window at 0x20104c70, but this is not yet a confirmed
-hardware contract for the base register. The next experiment must
-establish the exact implemented mask, account for the original
-0x00800000 value, reconstruct the DMA address under the verified
-window, and validate the inverse without arming RX. Do not silently
-relax the full-address check.
+The ROM LAST descriptor getter combines low 20 bits from LAST with
+upper 12 bits from `0x20104c70`. That observation concerns LAST. The
+BASE register's implemented mask remains unknown, and the original
+BASE readback `00800000` includes bit 23.
 
 Retry evidence SHA256:
 - session.log: 1bc61a960bbb4f5eda90ad30384194f3b63a7ac37d290956c2fc4beb6436c15d
@@ -141,3 +143,72 @@ Retry evidence SHA256:
 
 Stage 51 is a partial physical result and experimental checkpoint,
 not a passing MAC RX or Wi-Fi driver. The Orion bench is being retired.
+
+## Stage 52 guarded physical pass (W510, 2026-12-04)
+
+The only alternate forward outcome is the exact D51 tuple. A full
+`0x2f034000` write at `0x20104084` must produce
+`00034000/00034000`, followed by fresh exact
+`2f000000/2f000000` at `0x20104c70`. Combining those observed values
+with OR must reproduce `0x2f034000`. The disabled-control and guard
+checks then qualify the original full-word inverse `00800000`.
+Other handles qualify only through exact full-handle readback with the
+fresh window check and the existing identity-mapped DMA pool checks.
+
+D51 observed the original `00800000/00800000` base, control changing
+from `8005b000` to `0005b000`, and the baseline window
+`0007ffff/00000000/2f000000` at `c68/c6c/c70`. All forward window
+stages passed. The two `00034000` BASE reads stopped D51 before any
+inverse. DMA remained pinned, RX was unarmed and the full flash was
+restored.
+
+The D52 model exercises exact and D51 forward readback, a wrong fresh
+window in both paths, a different DMA handle, an unstable pair, extra
+bits, a failed inverse and guard loss after inverse readback. It checks
+store order and count, DMA pinning and terminal quarantine.
+The D52 physical trial below establishes guarded APB reversibility
+for the tested sequence only. BASE field semantics, physical DMA operation and PHY behavior
+remain unverified. D52 keeps the MAC core clock off and performs no RX
+arming or TX.
+
+### W510 physical qualification
+
+The Linvora candidate kernel SHA256 is
+6920d153b301650632ac0eb0ba0d38db92bbf97cc4ee756ee0695ca5b84a2e15.
+The unchanged DTB SHA256 is
+812cbd84d3788720fe2a7aeaa783fd6f45d5af0e4efc6e793ad19583271ef99b.
+The full flash candidate SHA256 is
+e2644f4c3946f6b2ef1326b7120ad143451e0e55938e348ce358cc18e5aeb0b7.
+The 25-case model passed in optimized and sanitizer configurations.
+Only three verified flash spans were changed. Full baseline and
+candidate digests matched the device.
+
+Observed on revision v0.0, with TSENS raw-active qualification:
+
+- S31_RX_DMA_PREP base=0x2f034000 descriptors=4 buffer_bytes=2216 tail=NULL armed=0
+- S31_MAC_RX_PREP stage=restored sampled=8 ctrl=8005b000/8005b000 base=00800000/00800000 next=00000000/00000000 last=00000000/00000000 window=0007ffff/0007ffff,00000000/00000000,2f000000/2f000000 event=00000000/00000000
+- S31_MAC_RX_BASE stage=restored forward=00034000/00034000 inverse=00800000/00800000 ctrl=0005b000/0005b000 pinned=0 armed=0 encoding=d51-observed forward_c70=2f000000/2f000000
+- S31_MAC_RX_WINDOW stage=restored readback=0007ffff/0007ffff
+- S31_MAC_RX_PREP_PHYSICAL_PASS and all required preceding physical markers.
+- MASTER_TERMINAL_CAPTURE_RC=0.
+
+The original full 16 MiB digest matched following rollback. The old
+Orion runtime test reported FINAL_STATUS=97 only because no external USB
+storage enumerated on the W510 bench. A subsequent read-only serial
+probe confirmed original Linux 6.18 RV32, both CPUs, CramFS root, eth0,
+DMA alignment/cache ops, USB host controller/root hub, no kernel fault
+and UART free. External USB block storage was absent, not qualified.
+
+Verified on Linvora under runtime-worker-mac-rx-base-52/w510-evidence.
+Evidence archive SHA256:
+fda48f085480a6e4e2f2d6836ec960494963f1cd3a558516d5a857e391f343eb.
+Terminal dmesg SHA256:
+190da9eda245618451b250f40efbabcd42a27acef53e7fdce69d56950229b7ea.
+Owner log SHA256:
+c25a0394cac7cca5648d7860d64ad72ce90e9f52d8a3e2199db0999c06c71874.
+Restored health log SHA256:
+3b7b0b121d60e48845970d9cda228466b973995bed521a30cf2d68122ce7aac5.
+
+This is a reversible, disabled MAC/RX register test, not proof of
+DMA transactions, physical RFPLL lock, beacon reception or Wi-Fi
+functionality. No RX armed, no TX.

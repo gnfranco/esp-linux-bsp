@@ -438,13 +438,37 @@ enum {
     MAC_BAD_BASE, MAC_GUARD, MAC_GRANT, MAC_RESTORE, MAC_ALL_ONES, MAC_CLAIM,
     MAC_DISABLE_DROP, MAC_DISABLE_MISMATCH, MAC_WINDOW_READBACK,
     MAC_WINDOW_RESTORE, MAC_BAD_WINDOW, MAC_MAP,
+    MAC_D51_OK, MAC_D51_WINDOW, MAC_D51_OTHER_DMA, MAC_D51_UNSTABLE,
+    MAC_D51_EXTRA_BITS, MAC_D51_RESTORE, MAC_D51_GUARD, MAC_EXACT_WINDOW,
     MAC_END
 };
-static unsigned mac_case, mac_claims, mac_maps, mac_reads, mac_stores, mac_coverage;
+static unsigned mac_case, mac_claims, mac_maps, mac_reads, mac_stores, mac_coverage, mac_logs;
 #define MAC_ORIGINAL_CTRL 0x8005b000u
 #define MAC_DISABLED_CTRL 0x0005b000u
 #define MAC_ORIGINAL_BASE 0x00800000u
 #define MAC_DMA_BASE 0x2f034000u
+#define MAC_D51_BASE 0x00034000u
+#define MAC_OTHER_DMA_DELTA 0x1000u
+static u32 mac_dma_handle(void)
+{
+    if (mac_case==MAC_D51_OTHER_DMA)
+        return MAC_DMA_BASE + MAC_OTHER_DMA_DELTA;
+    return mac_case ? MAC_DMA_BASE : S31_RX_DMA_POOL_START;
+}
+
+static bool mac_dma_pinned(void)
+{
+    switch (mac_case) {
+    case MAC_GRANT: case MAC_RESTORE: case MAC_DROP: case MAC_MISMATCH:
+    case MAC_WINDOW_RESTORE:
+    case MAC_D51_WINDOW: case MAC_D51_OTHER_DMA: case MAC_D51_UNSTABLE:
+    case MAC_D51_EXTRA_BITS: case MAC_D51_RESTORE: case MAC_D51_GUARD:
+    case MAC_EXACT_WINDOW:
+        return true;
+    default:
+        return false;
+    }
+}
 static const u32 mac_baseline[] = {
     MAC_ORIGINAL_CTRL, MAC_ORIGINAL_BASE, 0, 0, 0x0007ffff, 0, 0x2f000000, 0
 };
@@ -492,14 +516,14 @@ static void *dma_alloc_coherent(void *dev, size_t size, dma_addr_t *dma, int fla
 {
     assert(dev==&dma_pdev.dev);
     assert(size == sizeof(dma_block) && flags == GFP_KERNEL && !dma_allocs++);
-    *dma = mac_case ? MAC_DMA_BASE : S31_RX_DMA_POOL_START;
+    *dma = mac_dma_handle();
     return dma_block;
 }
 static void dma_free_coherent(void *dev, size_t size, void *cpu, dma_addr_t dma)
 {
     assert(dev==&dma_pdev.dev);
     assert(size == sizeof(dma_block) && cpu == dma_block &&
-           dma == (mac_case ? MAC_DMA_BASE : S31_RX_DMA_POOL_START));
+           dma == mac_dma_handle());
     assert(dma_allocs == 1 && !dma_frees++);
     assert(dma_block[0] == 0xa8 && dma_block[3] == 0x82);
     assert(!memcmp(dma_block + S31_RX_DMA_DESC_BYTES - 4, "\0\0\0\0", 4));
@@ -659,6 +683,28 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "S31_MAC_RX_BASE ", sizeof("S31_MAC_RX_BASE ")-1)) {
+        const char *encoding = "encoding=unverified";
+        const char *window = "forward_c70=ffffffff/ffffffff";
+        char line[256];
+        va_list args;
+
+        if (mac_case==MAC_OK || mac_case==MAC_RESTORE || mac_case==MAC_WINDOW_RESTORE)
+            encoding = "encoding=exact";
+        if (mac_case==MAC_D51_OK || mac_case==MAC_D51_RESTORE || mac_case==MAC_D51_GUARD)
+            encoding = "encoding=d51-observed";
+        if (strcmp(encoding,"encoding=unverified"))
+            window = "forward_c70=2f000000/2f000000";
+        if (mac_case==MAC_D51_WINDOW || mac_case==MAC_EXACT_WINDOW)
+            window = "forward_c70=2e000000/2e000000";
+        va_start(args,fmt);
+        vsnprintf(line,sizeof(line),fmt,args);
+        va_end(args);
+        assert(mac_case && !mac_logs++);
+        assert(strstr(line,encoding));
+        assert(strstr(line,window));
+        assert(strstr(line,mac_dma_pinned() ? "pinned=1 armed=0" : "pinned=0 armed=0"));
+    }
     if (!strncmp(fmt, "S31_RC_MEASURE_RESET_REQUIRED ", 30)) {
         char line[512];
         va_list args;
@@ -1342,16 +1388,21 @@ static u32 readl(void *addr)
             0, 1, 2, 3, 4, 5, 6, 7, /* Baseline */
             0, 0,                     /* Before and after disable */
             0, 4, 0, 5, 0, 6,        /* Window preparation */
-            1, 0, 1, 0, 1, 0,        /* Base trial and inverse */
+            1, 0, 1, 6, 0, 1, 0,     /* Base, fresh window, and inverse */
             0, 6, 0, 5, 0, 4, 0,     /* Window inverse and final control */
         };
         assert(mac_reads/2<ARRAY_SIZE(pairs) && i==pairs[mac_reads/2]);
         ++mac_reads;
-        if ((mac_case==MAC_MISMATCH && i==1 && mac_reads==38) ||
+        if (((mac_case==MAC_MISMATCH || mac_case==MAC_D51_UNSTABLE) &&
+             i==1 && mac_reads==38) ||
             (mac_case==MAC_DISABLE_MISMATCH && i==0 && mac_reads==20))
             return mac_regs[i]^4;
         if (mac_case==MAC_WINDOW_READBACK && i==4 && mac_reads==24)
             return mac_regs[i]&~BIT(19);
+        if ((mac_case==MAC_D51_WINDOW || mac_case==MAC_EXACT_WINDOW) && i==6 && mac_reads>=39)
+            return 0x2e000000;
+        if (mac_case==MAC_D51_GUARD && mac_reads==46)
+            grant_lost=true;
         return mac_regs[i];
     }
     if (analog_rx_case && rx_logs) {
@@ -1706,10 +1757,10 @@ static void writel(u32 value,void *addr)
             { 0, 18, MAC_DISABLED_CTRL },
             { 4, 22, 0x000fffff },
             { 5, 26, 4 },
-            { 1, 36, MAC_DMA_BASE },
-            { 1, 40, MAC_ORIGINAL_BASE },
-            { 5, 50, 0 },
-            { 4, 54, 0x0007ffff },
+            { 1, 36, 0 }, /* Value comes from the allocation. */
+            { 1, 42, MAC_ORIGINAL_BASE },
+            { 5, 52, 0 },
+            { 4, 56, 0x0007ffff },
         };
 
         assert(!grant_lost && dma_allocs==1 && !dma_frees);
@@ -1717,7 +1768,8 @@ static void writel(u32 value,void *addr)
         assert(sys[0x14/4]==0x003be5ff && !sys[0x10/4] && !sys[0x18/4]);
         assert(fe[0x890/4]==0x00800a50);
         assert(mac_stores<ARRAY_SIZE(order));
-        assert(i==order[mac_stores].index && value==order[mac_stores].value);
+        assert(i==order[mac_stores].index);
+        assert(value==(mac_stores==3 ? mac_dma_handle() : order[mac_stores].value));
         assert(mac_reads==order[mac_stores].reads);
         assert(mac_regs[0]==(mac_stores ? MAC_DISABLED_CTRL : MAC_ORIGINAL_CTRL));
         if (i==1)
@@ -1725,10 +1777,14 @@ static void writel(u32 value,void *addr)
         ++mac_stores;
         if ((mac_case==MAC_DISABLE_DROP && i==0) ||
             (mac_case==MAC_DROP && mac_stores==4) ||
-            (mac_case==MAC_RESTORE && mac_stores==5) ||
+            ((mac_case==MAC_RESTORE || mac_case==MAC_D51_RESTORE) && mac_stores==5) ||
             (mac_case==MAC_WINDOW_RESTORE && mac_stores==7))
             return;
         mac_regs[i]=value;
+        if (mac_stores==4 && mac_case>=MAC_D51_OK && mac_case<=MAC_D51_GUARD)
+            mac_regs[i]=MAC_D51_BASE | (mac_case==MAC_D51_EXTRA_BITS ? BIT(23) : 0);
+        if (mac_stores==4 && mac_case==MAC_D51_OTHER_DMA)
+            mac_regs[i]=MAC_D51_BASE + MAC_OTHER_DMA_DELTA;
         if (mac_case==MAC_GRANT && mac_stores==4)
             grant_lost=true;
         return;
@@ -2916,7 +2972,7 @@ static void reset(void)
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
     p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=p.worker_mac_rx=false;
-    mac_case=mac_claims=mac_maps=mac_reads=mac_stores=0;
+    mac_case=mac_claims=mac_maps=mac_reads=mac_stores=mac_logs=0;
     memset(mac_regs,0,sizeof(mac_regs));
     dma_allocs=dma_frees=0;
     analog_rx_noise_logs=0;
@@ -4030,8 +4086,7 @@ int main(void)
                         static const unsigned samples[] = { 0, 3, 1, 1, 3, 2, 3, 1 };
                         bool success=analog_rx_case==RX_ANALOG_OK ||
                             analog_rx_case==RX_ANALOG_SKIP_NOISE;
-                        bool pinned=mac_case==MAC_GRANT || mac_case==MAC_RESTORE ||
-                            mac_case==MAC_DROP || mac_case==MAC_MISMATCH;
+                        bool pinned=mac_dma_pinned();
                         assert(dma_allocs == p.worker_rx_dma && dma_frees == dma_allocs-pinned);
 
                         assert(analog_rx_noise_logs==(analog_rx_case==RX_ANALOG_NOISE_READBACK));
@@ -4052,28 +4107,38 @@ int main(void)
                     }
                     if (mac_case) {
                         static const struct { unsigned reads, stores; } expected[MAC_END] = {
-                            [MAC_OK]={58,7}, [MAC_DROP]={38,4}, [MAC_MISMATCH]={38,4},
+                            [MAC_OK]={60,7}, [MAC_DROP]={38,4}, [MAC_MISMATCH]={38,4},
                             [MAC_BAD_CTRL]={16,0}, [MAC_RELOAD]={16,0}, [MAC_BAD_BASE]={16,0},
-                            [MAC_GRANT]={36,4}, [MAC_RESTORE]={42,5}, [MAC_ALL_ONES]={16,0},
+                            [MAC_GRANT]={36,4}, [MAC_RESTORE]={44,5}, [MAC_ALL_ONES]={16,0},
                             [MAC_DISABLE_DROP]={20,1}, [MAC_DISABLE_MISMATCH]={20,1},
-                            [MAC_WINDOW_READBACK]={24,2}, [MAC_WINDOW_RESTORE]={56,7},
+                            [MAC_WINDOW_READBACK]={24,2}, [MAC_WINDOW_RESTORE]={58,7},
                             [MAC_BAD_WINDOW]={16,0},
+                            [MAC_D51_OK]={60,7}, [MAC_D51_WINDOW]={40,4},
+                            [MAC_D51_OTHER_DMA]={38,4}, [MAC_D51_UNSTABLE]={38,4},
+                            [MAC_D51_EXTRA_BITS]={38,4}, [MAC_D51_RESTORE]={44,5},
+                            [MAC_D51_GUARD]={46,5}, [MAC_EXACT_WINDOW]={40,4},
                         };
+                        bool success=mac_case==MAC_OK || mac_case==MAC_D51_OK;
                         u32 base=mac_case==MAC_GRANT || mac_case==MAC_RESTORE ||
-                            mac_case==MAC_MISMATCH ? MAC_DMA_BASE :
+                            mac_case==MAC_MISMATCH || mac_case==MAC_EXACT_WINDOW ? MAC_DMA_BASE :
                             mac_case==MAC_BAD_BASE ? 0 : MAC_ORIGINAL_BASE;
                         u32 ctrl=mac_case==MAC_RELOAD ? MAC_ORIGINAL_CTRL | BIT(0) :
                             mac_case==MAC_BAD_CTRL ||
                             (expected[mac_case].stores && mac_case!=MAC_DISABLE_DROP) ?
                             MAC_DISABLED_CTRL : MAC_ORIGINAL_CTRL;
 
-                        assert(!mac_claims && !mac_maps && mac_reads==expected[mac_case].reads);
+                        if (mac_case>=MAC_D51_WINDOW && mac_case<=MAC_D51_RESTORE)
+                            base=MAC_D51_BASE | (mac_case==MAC_D51_EXTRA_BITS ? BIT(23) : 0);
+                        if (mac_case==MAC_D51_OTHER_DMA)
+                            base=MAC_D51_BASE + MAC_OTHER_DMA_DELTA;
+                        assert(mac_logs==1 && !mac_claims && !mac_maps);
+                        assert(mac_reads==expected[mac_case].reads);
                         assert(mac_stores==expected[mac_case].stores && mac_regs[1]==base &&
                                mac_regs[0]==ctrl);
-                        if (mac_case==MAC_OK)
+                        if (success)
                             assert(!memcmp(mac_regs+1,mac_baseline+1,sizeof(mac_regs)-sizeof(u32)));
                         mac_coverage|=BIT(mac_case);
-                        prepared=prepared && mac_case==MAC_OK;
+                        prepared=prepared && success;
                     }
                     assert(master_logs==prepared);
                     assert(rc==(prepared ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
