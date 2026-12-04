@@ -9,7 +9,8 @@ import tempfile
 root=pathlib.Path(sys.argv[1])
 source=(root/"drivers/soc/esp32s31-wifi-irq.c").read_text()
 runtime=(root/"drivers/soc/esp32s31-wifi-runtime.h").read_text()
-policy_ms=next(line for line in runtime.splitlines() if line.startswith("#define S31_MAC_POLICY_MS "))
+snapshot_ms="\n".join(line for line in runtime.splitlines()
+                      if line.startswith(("#define S31_MAC_POLICY_MS ", "#define S31_MAC_TX_MS ")))
 uapi=(root/"include/uapi/linux/esp32s31-phy-worker.h").read_text()
 fn=source[source.index("static const u32 s31_fe_states[]"):source.index("static int s31_runtime_clock_arm(")]+source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
 ana_defs=source[source.index("#define S31_ANA_DATE"):source.index("static bool s31_ana_idle(")]
@@ -418,7 +419,7 @@ static void mock_dev_err(const char *fmt, ...);
 #define dev_info(dev, ...) ((void)(dev), mock_dev_info(__VA_ARGS__))
 #define dev_err(dev, ...) mock_dev_err(__VA_ARGS__)
 #include "esp32s31-wifi-rx-dma.h"
-""" + policy_ms + r"""
+""" + snapshot_ms + r"""
 typedef u32 dma_addr_t;
 #define DMA_BIT_MASK(bits) ((1ULL << (bits)) - 1)
 #define GFP_KERNEL 0
@@ -483,17 +484,34 @@ static const unsigned mac_indices[] = { 0, 4, 7 };
 static const unsigned policy_addrs[] = {
     0x201040d8, 0x201040dc, 0x201040e0, 0x201040e4, 0x20104c40,
 };
+static const unsigned tx_addrs[] = {
+    0x20104d70, 0x20104d60, 0x20104d50, 0x20104d40, 0x20104d30,
+    0x20104c00, 0x20104cac,
+};
 enum {
     POLICY_NONE, POLICY_OK, POLICY_UNSTABLE, POLICY_ONES, POLICY_CLAIM, POLICY_MAP,
     POLICY_RX_ENABLED, POLICY_LOCAL, POLICY_LEASE, POLICY_GUARD,
-    POLICY_END=POLICY_GUARD+2*ARRAY_SIZE(policy_addrs)+1
+    POLICY_END=POLICY_GUARD+2*ARRAY_SIZE(policy_addrs)+1,
+    TX_BLOCKED=POLICY_GUARD+2*ARRAY_SIZE(tx_addrs)+1, TX_END
 };
 static unsigned policy_case, policy_reads, policy_ctrl_reads, policy_next;
 static unsigned policy_word_logs, policy_summary_logs, policy_coverage;
 static bool policy_claimed, policy_mapped, policy_started;
+static unsigned tx_case, tx_coverage;
+static bool tx_phase;
 static u32 policy_reg;
+static unsigned snapshot_count(void)
+{
+    return tx_phase ? ARRAY_SIZE(tx_addrs) : ARRAY_SIZE(policy_addrs);
+}
+static unsigned snapshot_addr(unsigned index)
+{
+    return tx_phase ? tx_addrs[index] : policy_addrs[index];
+}
 static u32 policy_value(unsigned index)
 {
+    if (tx_phase)
+        return (index % 4) << 30 | index;
     return index == 0 ? 0 : 0x12340000 | index;
 }
 
@@ -503,8 +521,8 @@ static bool request_mem_region(resource_size_t start, resource_size_t size, cons
     assert(mac_case && dma_allocs==1 && !dma_frees);
     if (mac_logs) {
         assert(policy_case && mac_claims==3 && mac_maps==3 && mac_stores==7);
-        assert(!policy_claimed && !policy_mapped && policy_next<ARRAY_SIZE(policy_addrs));
-        assert(start==policy_addrs[policy_next] && size==sizeof(u32) && !strcmp(name,"wifi"));
+        assert(!policy_claimed && !policy_mapped && policy_next<snapshot_count());
+        assert(start==snapshot_addr(policy_next) && size==sizeof(u32) && !strcmp(name,"wifi"));
         policy_started=true;
         if (policy_case==POLICY_CLAIM && policy_next==1)
             return false;
@@ -521,7 +539,7 @@ static bool request_mem_region(resource_size_t start, resource_size_t size, cons
 static void *ioremap(resource_size_t start, resource_size_t size)
 {
     if (policy_claimed) {
-        assert(!policy_mapped && start==policy_addrs[policy_next] && size==sizeof(u32));
+        assert(!policy_mapped && start==snapshot_addr(policy_next) && size==sizeof(u32));
         if (policy_case==POLICY_MAP && policy_next==1)
             return NULL;
         policy_mapped=true;
@@ -544,7 +562,7 @@ static void iounmap(void *addr)
 static void release_mem_region(resource_size_t start, resource_size_t size)
 {
     if (policy_claimed) {
-        assert(!policy_mapped && start==policy_addrs[policy_next] && size==sizeof(u32));
+        assert(!policy_mapped && start==snapshot_addr(policy_next) && size==sizeof(u32));
         policy_claimed=false;
         ++policy_next;
         return;
@@ -615,7 +633,7 @@ struct s31_prepared_bench {
     bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
     bool worker_post_cap;
     bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_dma, worker_rx_clock_on;
-    bool worker_mac_rx, worker_mac_policy;
+    bool worker_mac_rx, worker_mac_policy, worker_mac_tx;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
@@ -731,7 +749,8 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
-    if (!strncmp(fmt, "S31_MAC_POLICY_WORD ", sizeof("S31_MAC_POLICY_WORD ")-1)) {
+    if (!strncmp(fmt, "S31_MAC_POLICY_WORD ", sizeof("S31_MAC_POLICY_WORD ")-1) ||
+        !strncmp(fmt, "S31_MAC_TX_WORD ", sizeof("S31_MAC_TX_WORD ")-1)) {
         unsigned long long generation;
         unsigned addr, reads, first, second;
         unsigned index=policy_word_logs++;
@@ -742,19 +761,34 @@ static void mock_dev_info(const char *fmt, ...)
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
         assert(policy_case && mac_logs==1 && !policy_claimed && !policy_mapped);
-        assert(sscanf(line,"S31_MAC_POLICY_WORD generation=%llu addr=%x reads=%u pair=%x/%x",
+        assert(!strncmp(line,tx_phase ? "S31_MAC_TX_WORD " : "S31_MAC_POLICY_WORD ",
+                        tx_phase ? sizeof("S31_MAC_TX_WORD ")-1 : sizeof("S31_MAC_POLICY_WORD ")-1));
+        assert(sscanf(strchr(line,' ')," generation=%llu addr=%x reads=%u pair=%x/%x",
                       &generation,&addr,&reads,&first,&second)==5);
-        assert(generation==1 && index<ARRAY_SIZE(policy_addrs) && addr==policy_addrs[index]);
+        assert(generation==1 && index<snapshot_count() && addr==snapshot_addr(index));
         assert(reads==(policy_reads<=2*index ? 0 : policy_reads==2*index+1 ? 1 : 2));
-        assert(first==(!reads || policy_case==POLICY_ONES ? U32_MAX : policy_value(index)));
-        assert(second==(reads<2 || policy_case==POLICY_ONES ? U32_MAX :
-                        policy_value(index) ^ (policy_case==POLICY_UNSTABLE ? 1 : 0)));
+        bool fault=index==(tx_phase ? 1 : 0);
+        assert(first==(!reads || (fault && policy_case==POLICY_ONES) ? U32_MAX : policy_value(index)));
+        assert(second==(reads<2 || (fault && policy_case==POLICY_ONES) ? U32_MAX :
+                        policy_value(index) ^ (fault && policy_case==POLICY_UNSTABLE)));
+        if (tx_phase) {
+            int q, valid, enabled;
+            bool pair=index<5 && reads==2 && first!=U32_MAX && first==second;
+
+            assert(sscanf(strstr(line," q=")," q=%d valid_bit=%d enabled_bit=%d",
+                          &q,&valid,&enabled)==3);
+            assert(q==(index<5 ? (int)index : -1));
+            assert(valid==(pair ? (int)!!(first & BIT(30)) : -1));
+            assert(enabled==(pair ? (int)!!(first & BIT(31)) : -1));
+        }
     }
-    if (!strncmp(fmt,"S31_MAC_POLICY_RESET_REQUIRED ",sizeof("S31_MAC_POLICY_RESET_REQUIRED ")-1)) {
+    if (!strncmp(fmt,"S31_MAC_POLICY_RESET_REQUIRED ",sizeof("S31_MAC_POLICY_RESET_REQUIRED ")-1) ||
+        !strncmp(fmt,"S31_MAC_TX_RESET_REQUIRED ",sizeof("S31_MAC_TX_RESET_REQUIRED ")-1)) {
         const char *stage=policy_case==POLICY_OK ? "stable" :
             policy_case==POLICY_CLAIM ? "claim" : policy_case==POLICY_MAP ? "map" :
             policy_case==POLICY_ONES || policy_case==POLICY_UNSTABLE ? "pair" :
-            policy_case==POLICY_LEASE ? "entry" : policy_case==POLICY_END-1 ? "final" : "guard";
+            policy_case==POLICY_LEASE ? "entry" :
+            policy_case==POLICY_GUARD+2*snapshot_count() ? "final" : "guard";
         char line[256], outcome[16], observed_stage[16];
         unsigned long long generation;
         unsigned completed, total;
@@ -763,14 +797,25 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         vsnprintf(line,sizeof(line),fmt,args);
         va_end(args);
-        assert(sscanf(line,"S31_MAC_POLICY_RESET_REQUIRED generation=%llu outcome=%15s stage=%15s completed=%u total=%u",
+        assert(!strncmp(line,tx_phase ? "S31_MAC_TX_RESET_REQUIRED " : "S31_MAC_POLICY_RESET_REQUIRED ",
+                        tx_phase ? sizeof("S31_MAC_TX_RESET_REQUIRED ")-1 : sizeof("S31_MAC_POLICY_RESET_REQUIRED ")-1));
+        assert(sscanf(strchr(line,' ')," generation=%llu outcome=%15s stage=%15s completed=%u total=%u",
                       &generation,outcome,observed_stage,&completed,&total)==5);
-        assert(generation==1 && total==ARRAY_SIZE(policy_addrs) &&
-               policy_word_logs==total && !policy_summary_logs++);
+        assert(generation==1 && total==snapshot_count() && policy_word_logs==total && !policy_summary_logs++);
         assert(!strcmp(outcome,policy_case==POLICY_OK ? "observed" : "failed"));
         assert(!strcmp(observed_stage,stage));
-        assert(completed==((policy_case==POLICY_ONES || policy_case==POLICY_UNSTABLE)
-                           ? 0 : policy_reads/2));
+        assert(completed==policy_reads/2-(policy_case==POLICY_ONES || policy_case==POLICY_UNSTABLE));
+        if (tx_phase) {
+            assert(strstr(line,"inventory=partial"));
+        } else if (tx_case && tx_case!=TX_BLOCKED) {
+            assert(policy_case==POLICY_OK && policy_reads==2*ARRAY_SIZE(policy_addrs));
+            tx_phase=true;
+            policy_case=tx_case;
+            policy_reads=policy_ctrl_reads=policy_next=policy_word_logs=policy_summary_logs=0;
+            policy_started=false;
+            if (tx_case==POLICY_LEASE)
+                now=r.deadline_ms-S31_MAC_TX_MS;
+        }
     }
     if (!strncmp(fmt, "S31_MAC_RX_BASE ", sizeof("S31_MAC_RX_BASE ")-1)) {
         const char *encoding = "encoding=unverified";
@@ -1476,9 +1521,10 @@ static u32 readl(void *addr)
         assert(policy_ctrl_reads==2*(policy_reads+1) && mac_stores==7);
         assert(mac_regs[0]==MAC_DISABLED_CTRL && mac_regs[1]==MAC_ORIGINAL_BASE);
         ++policy_reads;
-        if (policy_case==POLICY_ONES)
+        if (policy_case==POLICY_ONES && policy_next==(tx_phase ? 1 : 0))
             return U32_MAX;
-        return policy_value(policy_next) ^ (policy_case==POLICY_UNSTABLE && policy_reads==2);
+        return policy_value(policy_next) ^
+               (policy_case==POLICY_UNSTABLE && policy_reads==(tx_phase ? 4 : 2));
     }
     for (unsigned i=0;i<ARRAY_SIZE(mac_regs);i++) {
         if (addr!=&mac_regs[i])
@@ -3081,7 +3127,9 @@ static void reset(void)
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
     p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=p.worker_mac_rx=false;
-    p.worker_mac_policy=false;
+    p.worker_mac_policy=p.worker_mac_tx=false;
+    tx_case=0;
+    tx_phase=false;
     mac_case=mac_claims=mac_maps=mac_reads=mac_stores=mac_logs=0;
     policy_case=policy_reads=policy_ctrl_reads=policy_next=policy_word_logs=policy_summary_logs=0;
     policy_claimed=policy_mapped=policy_started=false;
@@ -3177,7 +3225,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[54]; };
+struct device_node { const char *flags[55]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -3353,10 +3401,15 @@ static void test_bias_profiles(void)
     np.flags[52]=S31_RUNTIME_MAC_RX_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_rx && s31_worker_rf_window_ms(&p)==31070);
-    assert(!p.worker_mac_policy);
+    assert(!p.worker_mac_policy && !p.worker_mac_tx);
+    np.flags[54]=S31_RUNTIME_MAC_TX_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[53]=S31_RUNTIME_MAC_POLICY_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_mac_policy && s31_worker_rf_window_ms(&p)==32070);
+    assert(p.worker_mac_policy && p.worker_mac_tx && s31_worker_rf_window_ms(&p)==33070);
+    np.flags[54]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_policy && !p.worker_mac_tx && s31_worker_rf_window_ms(&p)==32070);
     np.flags[52]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[52]=S31_RUNTIME_MAC_RX_DT;
@@ -3792,7 +3845,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END-7 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END-8 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -3995,6 +4048,11 @@ int main(void)
                                                         mac_case=analog_rx_case-RX_ANALOG_END+1;
                                                         if (mac_case>=MAC_END) {
                                                             policy_case=mac_case-MAC_END+1;
+                                                            if (policy_case>=POLICY_END) {
+                                                                tx_case=policy_case-POLICY_END+1;
+                                                                policy_case=tx_case==TX_BLOCKED ?
+                                                                    POLICY_UNSTABLE : POLICY_OK;
+                                                            }
                                                             mac_case=MAC_D51_OK;
                                                         }
                                                         analog_rx_case=RX_ANALOG_SKIP_NOISE;
@@ -4045,6 +4103,10 @@ int main(void)
                                                         if (policy_case) {
                                                             p.worker_mac_policy=true;
                                                             r.deadline_ms+=S31_MAC_POLICY_MS;
+                                                            if (tx_case) {
+                                                                p.worker_mac_tx=true;
+                                                                r.deadline_ms+=S31_MAC_TX_MS;
+                                                            }
                                                         }
                                                         sys[0x14/4]=mac_case==MAC_GUARD ?
                                                             0x003be7ff : 0x003be5ff;
@@ -4267,13 +4329,18 @@ int main(void)
                             assert(!memcmp(mac_regs+1,mac_baseline+1,sizeof(mac_regs)-sizeof(u32)));
                         if (policy_case) {
                             unsigned expected_reads=policy_case>=POLICY_GUARD ? policy_case-POLICY_GUARD :
-                                policy_case==POLICY_OK ? 2*ARRAY_SIZE(policy_addrs) :
+                                policy_case==POLICY_OK ? 2*snapshot_count() :
                                 policy_case==POLICY_RX_ENABLED || policy_case==POLICY_LOCAL ||
-                                policy_case==POLICY_LEASE ? 0 : 2;
+                                policy_case==POLICY_LEASE ? 0 :
+                                tx_phase && (policy_case==POLICY_UNSTABLE || policy_case==POLICY_ONES) ? 4 : 2;
 
                             assert(policy_reads==expected_reads && policy_summary_logs==1);
                             assert(!policy_claimed && !policy_mapped && dma_frees==1);
-                            policy_coverage|=BIT(policy_case);
+                            assert(tx_phase==(tx_case && tx_case!=TX_BLOCKED));
+                            if (tx_case)
+                                tx_coverage|=BIT(tx_case);
+                            else
+                                policy_coverage|=BIT(policy_case);
                             success=policy_case==POLICY_OK;
                         }
                         mac_coverage|=BIT(mac_case);
@@ -5355,6 +5422,8 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(tx_coverage==GENMASK(TX_END-1, 1));
+    printf("S31_WORKER_MAC_TX_MODEL_PASS %u cases, exact reads, release and terminal handling\n", TX_END-1);
     assert(policy_coverage==GENMASK(POLICY_END-1, 1));
     printf("S31_WORKER_MAC_POLICY_MODEL_PASS %u cases, exact reads and release\n", POLICY_END-1);
     assert(mac_coverage==GENMASK(MAC_END-1, 1));
