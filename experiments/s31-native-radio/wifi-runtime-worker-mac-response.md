@@ -27,15 +27,15 @@ semantics. No inference that any bit is a global response inhibit.
 | --- | --- |
 | 20104004, 2010400c, 20104014 | Three accepted q values in hal_mac_rx_set_policy, RMW bits 30:31. |
 | 20104060, 20104068, 20104070 | Same bounded helper, RMW bit 16. |
-| 20104ca0 | RF-test library bb_common.o auto_ack_test sets bit 0 by RMW; tx_ack_init sets bit 1 by RMW. Non-destructive read evidence only, exact production semantics unknown. |
+| 20104ca0 | RF-test library bb_common.o auto_ack_test sets bit 0 by RMW; tx_ack_init sets bit 1 by RMW. Production `mac_txrx_init` also sets bits 0 and 1 by RMW. Clear semantics remain unqualified. |
 
 Both cached S31 librftest.a files (SHA256 below) have byte-identical
 auto_ack_test, tx_ack_init, set_macrxfilter, clear_macrxfilter, setmacaddr
 and ack_rate_tab code sections. The first ACK test sets up its rate table,
 filter and local MAC, sets bit 0 at ca0, modifies RX control and polls
-frames. tx_ack_init sets bit 1 at ca0. Neither qualifies clearing either
-bit as an independent TX disable; no demonstrated inverse or production
-caller semantics were found. Do not execute RF test blobs or copy the
+frames. tx_ack_init sets bit 1 at ca0. The RF-test and production
+set operations provide no demonstrated inverse or basis for treating
+either clear as an independent TX disable. Do not execute RF test blobs or copy the
 test-mode sequence. Its descriptor/buffer accesses are not yet a proven
 native Linux frame format.
 

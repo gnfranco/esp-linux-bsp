@@ -610,6 +610,52 @@ static unsigned enable_case, enable_stores, enable_store_logs, enable_words,
 static bool enable_started;
 static u64 enable_coverage;
 static bool enable_success(void) { return enable_case==ENABLE_OK || enable_case==ENABLE_LEASE_SPLIT; }
+enum {
+    ISO_OK=1, ISO_CLAIM_FIRST, ISO_CLAIM_LAST, ISO_MAP_FIRST, ISO_MAP_LAST,
+    ISO_ONES, ISO_UNSTABLE, ISO_ACTIVE_DRIFT, ISO_AFTER_DRIFT, ISO_GRANT,
+    ISO_DEADLINE, ISO_LATE_OK, ISO_DESC_AFTER, ISO_END,
+};
+static const u32 iso_addrs[]={
+    0x201040d8,0x201040dc,0x201040e0,0x20104104,0x20104114,0x20104118,
+    0x20104c80,0x20104c8c,0x20104c98,0x20104cbc,0x20104e04,
+};
+static u32 iso_regs[ARRAY_SIZE(iso_addrs)];
+static unsigned iso_case, iso_claims, iso_maps, iso_reads, iso_words, iso_summary;
+static u64 iso_coverage;
+static const struct {
+    const char *stage, *enable_stage;
+    unsigned checkpoints, pairs, reads, words, stores;
+} iso_results[ISO_END]={
+    [ISO_OK]={"complete","complete",3,33,66,33,2},
+    [ISO_CLAIM_FIRST]={"claim","d62.1",0,0,0,0,0},
+    [ISO_CLAIM_LAST]={"claim","d62.1",0,0,0,0,0},
+    [ISO_MAP_FIRST]={"map","d62.1",0,0,0,0,0},
+    [ISO_MAP_LAST]={"map","d62.1",0,0,0,0,0},
+    [ISO_ONES]={"before","before",0,3,8,4,0},
+    [ISO_UNSTABLE]={"before","before",0,3,8,4,0},
+    [ISO_ACTIVE_DRIFT]={"active","active",1,14,30,15,1},
+    [ISO_AFTER_DRIFT]={"after","after",2,25,52,26,2},
+    [ISO_GRANT]={"before","before",0,3,7,3,0},
+    [ISO_DEADLINE]={"before","before",0,3,7,3,0},
+    [ISO_LATE_OK]={"complete","complete",3,33,66,33,2},
+    [ISO_DESC_AFTER]={"d63","after",3,33,66,33,2},
+};
+static bool iso_success(void) { return iso_case==ISO_OK || iso_case==ISO_LATE_OK; }
+static bool iso_preflight_fault(void) { return iso_case>=ISO_CLAIM_FIRST && iso_case<=ISO_MAP_LAST; }
+
+static u32 iso_value(unsigned index, unsigned checkpoint, unsigned pass)
+{
+    if (index==3) {
+        if (iso_case==ISO_ONES)
+            return U32_MAX;
+        if ((iso_case==ISO_UNSTABLE && pass) ||
+            (iso_case==ISO_ACTIVE_DRIFT && checkpoint==1) ||
+            (iso_case==ISO_AFTER_DRIFT && checkpoint==2))
+            return 0x80123456;
+    }
+    return 0xa0000000 | index;
+}
+
 static unsigned prep_attempts, prep_logs, prep_summary;
 static bool reload_prep(void) { return reload_case>=RELOAD_PREP_OK; }
 static bool reload_success(void) { return reload_case==RELOAD_OK || reload_case==RELOAD_PREP_OK; }
@@ -622,7 +668,7 @@ static bool reload_mapping_fault(void)
 
 static bool state_preflight(void)
 {
-    return (state_case>=STATE_CLAIM && state_case<STATE_FAULT) || reload_mapping_fault();
+    return (state_case>=STATE_CLAIM && state_case<STATE_FAULT) || reload_mapping_fault() || iso_preflight_fault();
 }
 static bool joint_success(void)
 {
@@ -710,6 +756,23 @@ static u32 policy_value(unsigned index)
 static bool request_mem_region(resource_size_t start, resource_size_t size, const char *name)
 {
     assert(mac_case && dma_allocs==1 && !dma_frees);
+    if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
+        assert(iso_claims<ARRAY_SIZE(iso_addrs) && iso_claims==iso_maps &&
+               start==iso_addrs[iso_claims] && size==4 && !clock_stores);
+        for (unsigned i=0;i<ARRAY_SIZE(mac_starts);i++)
+            assert(start+size<=mac_starts[i] || start>=mac_starts[i]+mac_sizes[i]);
+        for (unsigned i=0;i<clock_claims;i++)
+            assert(start!=clock_addr(i));
+        for (unsigned i=0;i<state_claims;i++)
+            assert(start!=state_addrs[i]);
+        for (unsigned i=0;i<reload_claims;i++)
+            assert(start!=reload_addrs[i]);
+        if ((iso_case==ISO_CLAIM_FIRST && !iso_claims) ||
+            (iso_case==ISO_CLAIM_LAST && iso_claims==ARRAY_SIZE(iso_addrs)-1))
+            return false;
+        ++iso_claims;
+        return true;
+    }
     if (reload_case && state_claims==ARRAY_SIZE(state_addrs)) {
         assert(reload_claims<ARRAY_SIZE(reload_addrs) && size==4 &&
                start==reload_addrs[reload_claims] && !(start%4) && !clock_stores);
@@ -762,6 +825,14 @@ static bool request_mem_region(resource_size_t start, resource_size_t size, cons
 }
 static void *ioremap(resource_size_t start, resource_size_t size)
 {
+    if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
+        assert(iso_claims==iso_maps+1 && start==iso_addrs[iso_maps] &&
+               size==4 && !clock_stores);
+        if ((iso_case==ISO_MAP_FIRST && !iso_maps) ||
+            (iso_case==ISO_MAP_LAST && iso_maps==ARRAY_SIZE(iso_addrs)-1))
+            return NULL;
+        return &iso_regs[iso_maps++];
+    }
     if (reload_case && state_maps==ARRAY_SIZE(state_addrs)) {
         assert(reload_maps<ARRAY_SIZE(reload_addrs) && reload_claims==reload_maps+1 &&
                size==4 && start==reload_addrs[reload_maps] && !clock_stores);
@@ -798,6 +869,10 @@ static void *ioremap(resource_size_t start, resource_size_t size)
 }
 static void iounmap(void *addr)
 {
+    if (iso_maps && addr==&iso_regs[iso_maps-1]) {
+        --iso_maps;
+        return;
+    }
     if (reload_maps && addr==&reload_regs[reload_maps-1]) {
         --reload_maps;
         return;
@@ -820,6 +895,11 @@ static void iounmap(void *addr)
 }
 static void release_mem_region(resource_size_t start, resource_size_t size)
 {
+    if (iso_claims && start==iso_addrs[iso_claims-1]) {
+        assert(size==4 && !clock_stores && iso_claims==iso_maps+1);
+        --iso_claims;
+        return;
+    }
     if (reload_claims && start==reload_addrs[reload_claims-1]) {
         assert(size==4 && !clock_stores && reload_claims==reload_maps+1);
         --reload_claims;
@@ -915,6 +995,7 @@ struct s31_prepared_bench {
     bool worker_mac_rx, worker_mac_policy, worker_mac_tx, worker_mac_response, worker_mac_clock;
     bool worker_mac_rx_survey, worker_mac_on_base, worker_mac_on_rx_analog, worker_mac_on_rx_state;
     bool worker_mac_on_rx_reload, worker_mac_on_rx_format, worker_mac_on_rx_enable;
+    bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
     unsigned mac_clock_attempted, mac_clock_verified;
     struct { u32 expected[1]; } journal;
@@ -1366,6 +1447,36 @@ static void mock_dev_info(const char *fmt, ...)
         va_end(args);
         ++freq_logs;
     }
+    if (strstr(fmt,"S31_MAC_TX_ISOLATION_WORD ")==fmt) {
+        unsigned index=iso_words%ARRAY_SIZE(iso_addrs);
+        va_list args;
+
+        assert(iso_case && !iso_summary && enable_started && enable_stores<3);
+        assert(enable_words==4*(enable_stores+1) && enable_rmbs==2*enable_stores);
+        assert(iso_reads==2*++iso_words);
+        assert(!strcmp(fmt,"S31_MAC_TX_ISOLATION_WORD stage=%s addr=%08x pair=%08x/%08x\n"));
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),enable_stages[enable_stores]));
+        assert(va_arg(args,u32)==iso_addrs[index]);
+        assert(va_arg(args,u32)==iso_value(index,enable_stores,0));
+        assert(va_arg(args,u32)==iso_value(index,enable_stores,1));
+        va_end(args);
+        return;
+    }
+    if (strstr(fmt,"S31_MAC_TX_ISOLATION outcome=")==fmt) {
+        va_list args;
+
+        assert(iso_case && enable_summary==1 && !iso_summary++);
+        assert(!strcmp(fmt,"S31_MAC_TX_ISOLATION outcome=%s stage=%s checkpoints=%u pairs=%u pinned=%u\n"));
+        va_start(args,fmt);
+        assert(!strcmp(va_arg(args,const char *),iso_success() ? "observed" : "failed"));
+        assert(!strcmp(va_arg(args,const char *),iso_results[iso_case].stage));
+        assert(va_arg(args,unsigned)==iso_results[iso_case].checkpoints);
+        assert(va_arg(args,unsigned)==iso_results[iso_case].pairs);
+        assert(va_arg(args,int)==!iso_preflight_fault());
+        va_end(args);
+        return;
+    }
     if (strstr(fmt,"S31_MAC_RX_ENABLE_WORD ")==fmt) {
         unsigned index=enable_words++%4;
         u32 first, second;
@@ -1404,6 +1515,20 @@ static void mock_dev_info(const char *fmt, ...)
 
         assert(enable_case && !enable_summary++ && reload_summary==1);
         va_start(args,fmt);
+        if (iso_case) {
+            unsigned stores=iso_results[iso_case].stores;
+            bool success=iso_success();
+
+            assert(!strcmp(va_arg(args,const char *),success ? "observed" : "failed"));
+            assert(!strcmp(va_arg(args,const char *),iso_results[iso_case].enable_stage));
+            assert(va_arg(args,unsigned)==stores);
+            assert(va_arg(args,unsigned)==(success ? 2 : stores ? stores-1 : 0));
+            assert(va_arg(args,unsigned)==stores+success);
+            assert(va_arg(args,int)==success);
+            assert(va_arg(args,int)==!iso_preflight_fault());
+            va_end(args);
+            return;
+        }
         assert(!strcmp(va_arg(args,const char *),enable_success() ? "observed" : "failed"));
         assert(!strcmp(va_arg(args,const char *),enable_results[enable_case].stage));
         assert(va_arg(args,unsigned)==enable_results[enable_case].stores);
@@ -1423,11 +1548,13 @@ static void mock_dev_info(const char *fmt, ...)
         va_list args;
         assert(reload_prep() && !prep_summary++);
         va_start(args,fmt);
-        assert(!strcmp(va_arg(args,const char *),reload_success() ? "prepared" : "failed"));
-        assert(va_arg(args,int)==(int)prep_attempt_expected());
-        assert(va_arg(args,int)==(int)reload_success());
+        assert(!strcmp(va_arg(args,const char *),reload_success() && !iso_preflight_fault() ? "prepared" : "failed"));
+        assert(va_arg(args,int)==(prep_attempt_expected() && !iso_preflight_fault()));
+        assert(va_arg(args,int)==(reload_success() && !iso_preflight_fault()));
         u32 expected=va_arg(args,u32);
-        if (prep_attempt_expected())
+        if (iso_preflight_fault())
+            assert(expected==0);
+        else if (prep_attempt_expected())
             assert(expected==0x10000000);
         va_end(args);
         return;
@@ -1461,16 +1588,16 @@ static void mock_dev_info(const char *fmt, ...)
 
         assert(reload_case && !reload_summary++);
         va_start(args,fmt);
-        assert(!strcmp(va_arg(args,const char *),reload_success() ? "observed" : "failed"));
+        assert(!strcmp(va_arg(args,const char *),reload_success() && !iso_preflight_fault() ? "observed" : "failed"));
         (void)va_arg(args,const char *);
         assert(va_arg(args,unsigned)==reload_stores);
         verified=va_arg(args,unsigned);
         polls=va_arg(args,unsigned);
-        assert(verified==(reload_success() ? 4 : reload_prep() ? reload_stores : reload_stores ? reload_stores-1 : 0));
+        assert(verified==(reload_success() && !iso_preflight_fault() ? 4 : reload_prep() ? reload_stores : reload_stores ? reload_stores-1 : 0));
         assert(polls==(reload_case==RELOAD_STUCK ? 16 : reload_case==RELOAD_RAW_ONES ||
                        reload_case==RELOAD_CTRL_DRIFT || reload_case==RELOAD_QUEUE_DRIFT ? 1 :
                        reload_stores==4 ? 2 : 0));
-        assert(va_arg(args,unsigned)==!reload_mapping_fault());
+        assert(va_arg(args,unsigned)==(!reload_mapping_fault() && !iso_preflight_fault()));
         va_end(args);
         return;
     }
@@ -2072,7 +2199,7 @@ static void dma_rmb(void)
         ++enable_rmbs;
         if ((enable_case==ENABLE_DESC_BEFORE && !enable_stores) ||
             (enable_case==ENABLE_DESC_ACTIVE && enable_stores==1) ||
-            (enable_case==ENABLE_DESC_AFTER && enable_stores==2))
+            ((enable_case==ENABLE_DESC_AFTER || iso_case==ISO_DESC_AFTER) && enable_stores==2))
             dma_block[S31_RX_DMA_DESC_BYTES-1]^=1;
         return;
     }
@@ -2117,6 +2244,29 @@ static bool joint_active(void)
 
 static u32 readl(void *addr)
 {
+    for (unsigned i=0;i<ARRAY_SIZE(iso_regs);i++) {
+        if (addr!=&iso_regs[i])
+            continue;
+        unsigned pass=iso_reads%2;
+
+        assert(iso_case && iso_reads<iso_results[iso_case].reads);
+        assert(enable_stores==iso_reads/(2*ARRAY_SIZE(iso_regs)));
+        assert(i==iso_reads/2%ARRAY_SIZE(iso_regs));
+        assert(iso_claims==ARRAY_SIZE(iso_regs) && iso_maps==iso_claims);
+        assert(enable_words==4*(enable_stores+1) && enable_rmbs==2*enable_stores);
+        assert(!grant_lost && !dma_frees && clock_stores==2);
+        assert(fe[0x890/4]==0x00800a50 && sys[0x14/4]==0x001be7ff);
+        assert(mac_regs[1]==MAC_D51_BASE);
+        if (++iso_reads==7) {
+            if (iso_case==ISO_GRANT)
+                grant_lost=true;
+            if (iso_case==ISO_DEADLINE)
+                now_us+=3000001;
+            if (iso_case==ISO_LATE_OK)
+                now_us+=2000001;
+        }
+        return iso_value(i,enable_stores,pass);
+    }
     if (enable_started) {
         if (addr==mac_regs && !enable_stores && enable_case==ENABLE_PRE_CTRL)
             return mac_regs[0]^BIT(27);
@@ -2715,6 +2865,8 @@ static void writel(u32 value,void *addr)
         assert(attempt<=2 && attempt==enable_store_logs && addr==mac_regs);
         assert(value==(MAC_DISABLED_CTRL|(attempt==1 ? BIT(31) : 0)));
         assert(enable_words==attempt*4 && enable_rmbs==attempt*2 && enable_wmbs==1);
+        if (iso_case)
+            assert(iso_words==attempt*ARRAY_SIZE(iso_addrs));
         assert(!grant_lost && !dma_frees && clock_stores==2 && mac_claims==3);
         assert(reload_claims==2 && state_claims==6 && fe[0x890/4]==0x00800a50);
         assert(sys[0x14/4]==0x001be7ff && mac_regs[1]==MAC_D51_BASE);
@@ -4081,6 +4233,8 @@ static void reset(void)
     reload_rmbs=reload_wmbs=0;
     p.worker_mac_on_rx_reload=p.worker_mac_on_rx_format=p.worker_mac_on_rx_enable=false;
     enable_case=enable_stores=enable_store_logs=enable_words=enable_summary=0;
+    p.worker_mac_on_tx_isolation=false;
+    iso_case=iso_claims=iso_maps=iso_reads=iso_words=iso_summary=0;
     enable_wmbs=enable_rmbs=enable_cursor_reads=enable_post_reload_reads=0;
     enable_started=false;
     prep_attempts=prep_logs=prep_summary=0;
@@ -4190,7 +4344,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[65]; };
+struct device_node { const char *flags[66]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -4446,6 +4600,15 @@ static void test_bias_profiles(void)
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_enable && s31_worker_mac_clock_dwell_ms(&p)==51150);
     assert(s31_worker_mac_clock_ms(&p)==S31_MAC_CLOCK_MS+S31_MAC_ON_RX_ANALOG_MS+4000);
+    assert(!p.worker_mac_on_tx_isolation);
+    np.flags[65]=S31_RUNTIME_MAC_ON_TX_ISOLATION_DT;
+    np.flags[64]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[64]=S31_RUNTIME_MAC_ON_RX_ENABLE_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_tx_isolation && s31_worker_mac_clock_dwell_ms(&p)==52150);
+    assert(s31_worker_mac_clock_ms(&p)==S31_MAC_CLOCK_MS+S31_MAC_ON_RX_ANALOG_MS+5000);
+    np.flags[65]=NULL;
     np.flags[64]=NULL;
     np.flags[63]=NULL;
     np.flags[62]=NULL;
@@ -4904,7 +5067,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END-14 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END-15 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -5123,6 +5286,10 @@ int main(void)
                                                                                         reload_case=state_case-STATE_END+1;
                                                                                         if (reload_case>=RELOAD_END) {
                                                                                             enable_case=reload_case-RELOAD_END+1;
+                                                                                            if (enable_case>=ENABLE_END) {
+                                                                                                iso_case=enable_case-ENABLE_END+1;
+                                                                                                enable_case=ENABLE_OK;
+                                                                                            }
                                                                                             reload_case=enable_case==ENABLE_NO_RELOAD ?
                                                                                                 RELOAD_PREP_BASELINE : RELOAD_PREP_OK;
                                                                                         }
@@ -5209,6 +5376,7 @@ int main(void)
                                                                         p.worker_mac_on_rx_reload=reload_case!=0;
                                                                         p.worker_mac_on_rx_format=reload_prep();
                                                                         p.worker_mac_on_rx_enable=enable_case!=0;
+                                                                        p.worker_mac_on_tx_isolation=iso_case!=0;
                                                                         p.b->granted=true;
                                                                         p.b->runtime_owner=&p;
                                                                         p.journal.expected[0]=0x003be5ff;
@@ -5578,22 +5746,35 @@ int main(void)
                                         [RELOAD_PREP_DRIFT]=2, [RELOAD_PREP_PAIR]=2,
                                         [RELOAD_PREP_GRANT]=2, [RELOAD_PREP_DEADLINE]=2,
                                     };
-                                    unsigned count=reload_case<ARRAY_SIZE(attempts) ? attempts[reload_case] : 0;
+                                    unsigned count=reload_case<ARRAY_SIZE(attempts) && !iso_preflight_fault() ?
+                                        attempts[reload_case] : 0;
 
                                     assert(reload_stores==count && reload_store_logs==count && reload_summary==1);
                                     assert(!reload_maps && reload_claims==(stores ? 2 : 0));
                                     assert(dma_frees==!stores && p.mac_clock_verified==stores);
                                     if (!enable_case)
                                         assert(!(mac_regs[0]&BIT(31)));
-                                    assert(prep_summary==reload_prep() && prep_attempts==prep_attempt_expected() &&
+                                    assert(prep_summary==reload_prep() && prep_attempts==(prep_attempt_expected() && !iso_preflight_fault()) &&
                                            prep_logs==prep_attempts);
-                                    if (reload_success())
+                                    if (reload_success() && !iso_preflight_fault())
                                         assert(reload_word_logs==6 && reload_rmbs==(reload_prep() ? 22 : 18) &&
                                                reload_wmbs==2 && (enable_case || mac_regs[0]==MAC_DISABLED_CTRL) &&
                                                mac_regs[1]==MAC_D51_BASE);
                                     if (!enable_case)
                                         reload_coverage|=1ULL<<reload_case;
-                                    else {
+                                    else if (iso_case) {
+                                        assert(iso_summary==1 && enable_summary==1 && !iso_maps);
+                                        assert(iso_claims==(stores ? ARRAY_SIZE(iso_addrs) : 0));
+                                        assert(iso_reads==iso_results[iso_case].reads &&
+                                               iso_words==iso_results[iso_case].words);
+                                        assert(enable_stores==iso_results[iso_case].stores &&
+                                               enable_store_logs==enable_stores);
+                                        assert(enable_words==4*(enable_stores+!iso_preflight_fault()));
+                                        assert(mac_regs[0]==(MAC_DISABLED_CTRL|(enable_stores==1 ? BIT(31) : 0)));
+                                        if (iso_success())
+                                            assert(enable_rmbs==6);
+                                        iso_coverage|=1ULL<<iso_case;
+                                    } else {
                                         assert(enable_summary==1 && !dma_frees && mac_claims==3 &&
                                                state_claims==6 && reload_claims==2);
                                         assert(enable_stores==enable_results[enable_case].stores &&
@@ -5608,7 +5789,7 @@ int main(void)
                                 success=!state_preflight() && (base_case ? base_success() && (!joint_case || joint_success()) :
                                     clock_case==CLOCK_OK || clock_case==CLOCK_SURVEY);
                                 if (reload_case)
-                                    success=reload_success() && (!enable_case || enable_success());
+                                    success=reload_success() && (iso_case ? iso_success() : !enable_case || enable_success());
                             }
                         }
                         mac_coverage|=BIT(mac_case);
@@ -6690,6 +6871,9 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(iso_coverage==((1ULL<<ISO_END)-2));
+    printf("S31_WORKER_MAC_TX_ISOLATION_MODEL_PASS %u cases, ordered read-only snapshots and pinning\n",
+           ISO_END-1);
     assert(enable_coverage==((1ULL<<ENABLE_END)-2));
     printf("S31_WORKER_MAC_RX_ENABLE_MODEL_PASS %u cases, ordered checkpoints and terminal pinning\n",
            ENABLE_END-1);
