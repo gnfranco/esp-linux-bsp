@@ -289,11 +289,25 @@ static const u32 freq_program[] = {
     0x0f62, 0x0062, FREQ_STORE(0x0062, 0x28),
     0x0f62, 0x0062, FREQ_STORE(0x0062, 0x68),
 };
-#undef FREQ_STORE
-enum {
-    FREQ_CLEAR_INDEX=ARRAY_SIZE(freq_program)-10,
-    FREQ_SET_INDEX=ARRAY_SIZE(freq_program)-2,
+static const u32 freq_program_ch7[] = {
+    0x0b62, FREQ_STORE(0x0b62, 0x04),
+    0x0262, FREQ_STORE(0x0262, 0xc0),
+    0x0f62, 0x0262, FREQ_STORE(0x0262, 0xff),
+    0x0063, FREQ_STORE(0x0063, 0xa0),
+    0x0363, FREQ_STORE(0x0363, 0x31),
+    0x0463, FREQ_STORE(0x0463, 0x66),
+    0x0563, FREQ_STORE(0x0563, 0x66),
+    0x0663, FREQ_STORE(0x0663, 0xe3),
+    0x0063, FREQ_STORE(0x0063, 0xa8),
+    0x0762, 0x0062, FREQ_STORE(0x0062, 0x28),
+    0x0f62, 0x0062, FREQ_STORE(0x0062, 0x08),
+    0x0f62, 0x0062, FREQ_STORE(0x0062, 0x28),
+    0x0f62, 0x0062, FREQ_STORE(0x0062, 0x68),
 };
+#undef FREQ_STORE
+#define FREQ_PROGRAM_COUNT (p.worker_rfpll_ch7 ? ARRAY_SIZE(freq_program_ch7) : ARRAY_SIZE(freq_program))
+#define FREQ_CLEAR_INDEX (FREQ_PROGRAM_COUNT-10)
+#define FREQ_SET_INDEX (FREQ_PROGRAM_COUNT-2)
 static const u32 freq_final[] = {0x0363, 0x0463, 0x0563, 0x0663, 0x0562, 0x0762, 0x0c62};
 
 static bool cap_sampled(void)
@@ -520,6 +534,7 @@ enum {
 };
 static unsigned base_case, base_stores, base_store_logs, base_rmbs, base_wmbs;
 static u64 base_coverage, joint_coverage;
+static bool ch7_coverage;
 enum {
     JOINT_OK=1, JOINT_ENTRY, JOINT_CTRL, JOINT_BASE, JOINT_CLOCK, JOINT_QUEUE,
     JOINT_PA, JOINT_TX_CLOCK, JOINT_AGC, JOINT_EXPIRE, JOINT_LEASE,
@@ -740,7 +755,7 @@ struct s31_prepared_bench {
     bool worker_powered_reg4,worker_powered_reg4_pending;
     bool worker_adc_digital,worker_adc_digital_pending,worker_master_trial;
     bool worker_pwdet_fe_inventory, worker_pwdet_fe_partial;
-    bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap;
+    bool worker_analog_inventory, worker_tsens_dac, worker_rc, worker_filter, worker_rfpll, worker_rfpll_freq, worker_rfpll_cap, worker_rfpll_ch7;
     bool worker_post_cap;
     bool worker_sar2_xtal, worker_rx_bootstrap, worker_rx_active, worker_rx_analog, worker_rx_noise, worker_rx_dma, worker_rx_clock_on;
     bool worker_mac_rx, worker_mac_policy, worker_mac_tx, worker_mac_response, worker_mac_clock;
@@ -1150,8 +1165,9 @@ static void mock_dev_info(const char *fmt, ...)
         const char *stage=va_arg(args,const char *);
         if (cap_sampled())
             assert(!strcmp(stage,freq_success() ? "restore" : "cap-transfer"));
-        assert(va_arg(args,int)==6 && va_arg(args,int)==2437);
-        assert(va_arg(args,int)==0x189dddd);
+        assert(va_arg(args,int)==(p.worker_rfpll_ch7 ? 7 : 6));
+        assert(va_arg(args,int)==(p.worker_rfpll_ch7 ? 2442 : 2437));
+        assert(va_arg(args,int)==(p.worker_rfpll_ch7 ? 0x18b3333 : 0x189dddd));
         assert(va_arg(args,int)==(freq_edge_logs==2));
         assert(va_arg(args,int)==(freq_commands>=FREQ_CLEAR_INDEX-6 ? freq_baseline() : 0));
         unsigned polls=va_arg(args,unsigned);
@@ -1166,7 +1182,8 @@ static void mock_dev_info(const char *fmt, ...)
         assert(va_arg(args,unsigned)==sdm_reads && va_arg(args,int)==4);
         const u8 *sdm=va_arg(args,u8 *);
         if (snapshots)
-            assert(!memcmp(sdm,(u8[]){0x31,0x3b,0xbb,0xe5},4));
+            assert(!memcmp(sdm,p.worker_rfpll_ch7 ? (u8[]){0x31,0x66,0x66,0xe3} :
+                           (u8[]){0x31,0x3b,0xbb,0xe5},4));
         assert(va_arg(args,unsigned)==(snapshots ? 3u : 0u));
         assert(va_arg(args,int)==(snapshots ? 0x99 : 0));
         assert(va_arg(args,int)==(freq_case==CAP_LOW ? 0x80 : snapshots ? 0x86 : 0));
@@ -2621,7 +2638,7 @@ static void writel(u32 value,void *addr)
         static const u32 selectors[]={0xffff,0xffdf,0xffff,0xffef,0xffff,0xffdf,
                                      0xffff,0xffef,0xffff,0xffdf,0xffff,0xf7ff};
         unsigned slave=value&255, reg=(value>>8)&255;
-        unsigned program_count=ARRAY_SIZE(freq_program);
+        unsigned program_count=FREQ_PROGRAM_COUNT;
 
         assert(!freq_refusal_writes);
         ++writes;
@@ -2647,7 +2664,7 @@ static void writel(u32 value,void *addr)
                             (freq_case==FREQ_SAMPLED_EDGE || freq_case==FREQ_PHASE_LATE) ? 2 : 1;
         unsigned final_start=program_count+2*poll_count-1;
         if (index<program_count) {
-            assert(value==freq_program[index] && !freq_waits);
+            assert(value==(p.worker_rfpll_ch7 ? freq_program_ch7[index] : freq_program[index]) && !freq_waits);
         } else if (index<final_start) {
             unsigned sample=index-program_count;
 
@@ -3464,7 +3481,7 @@ static void usleep_range(unsigned min,unsigned max)
     }
     if (p.worker_rfpll_freq && rfpll_logs) {
         assert(min==20 && max==30);
-        assert(freq_commands==ARRAY_SIZE(freq_program)+(freq_waits ? 2*freq_waits-1 : 0));
+        assert(freq_commands==FREQ_PROGRAM_COUNT+(freq_waits ? 2*freq_waits-1 : 0));
         ++freq_waits;
         if (freq_case==FREQ_SET_OFF_STAGE) {
             ana[0x18/4]=0x2100e448;
@@ -3558,7 +3575,7 @@ static void reset(void)
     p.worker_mac_policy=p.worker_mac_tx=p.worker_mac_response=false;
     p.worker_mac_clock=p.worker_mac_rx_survey=false;
     survey_reads=0;
-    p.worker_mac_on_base=p.worker_mac_on_rx_analog=false;
+    p.worker_mac_on_base=p.worker_mac_on_rx_analog=p.worker_rfpll_ch7=false;
     joint_case=joint_stores=joint_raw=joint_checks=joint_summary=0;
     joint_event_reads=0;
     p.mac_on_base_attempted=p.mac_on_base_verified=0;
@@ -3666,7 +3683,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[60]; };
+struct device_node { const char *flags[61]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -3874,6 +3891,17 @@ static void test_bias_profiles(void)
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_analog && s31_worker_mac_clock_dwell_ms(&p)==47150);
     assert(s31_worker_rf_window_ms(&p)==45070);
+    assert(!p.worker_rfpll_ch7);
+    np.flags[60]=S31_RUNTIME_RFPLL_CH7_DT;
+    np.flags[59]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[59]=S31_RUNTIME_MAC_ON_RX_ANALOG_DT;
+    np.flags[43]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[43]=S31_RUNTIME_RFPLL_FREQ_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_rfpll_ch7 && s31_worker_mac_clock_dwell_ms(&p)==47150);
+    np.flags[60]=NULL;
     np.flags[59]=NULL;
     np.flags[58]=NULL;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
@@ -4327,7 +4355,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END-12 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END-11 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -4540,6 +4568,10 @@ int main(void)
                                                                             base_case=clock_case-CLOCK_END+1;
                                                                             if (base_case>=BASE_END) {
                                                                                 joint_case=base_case-BASE_END+1;
+                                                                                if (joint_case==JOINT_END) {
+                                                                                    joint_case=JOINT_OK;
+                                                                                    p.worker_rfpll_ch7=true;
+                                                                                }
                                                                                 base_case=BASE_LOW;
                                                                             }
                                                                             clock_case=CLOCK_SURVEY;
@@ -4740,7 +4772,7 @@ int main(void)
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
             if (frequency) {
                 unsigned stopped=writes;
-                unsigned programmed=ARRAY_SIZE(freq_program);
+                unsigned programmed=FREQ_PROGRAM_COUNT;
 
                 if (post_case) {
                     assert(post_logs==1 && cap_logs==1 && freq_logs==1);
@@ -4917,6 +4949,11 @@ int main(void)
                                             assert(!p.rx_pbus.active && !p.worker_rx_clock_on);
                                         }
                                         joint_coverage|=1ULL<<joint_case;
+                                        if (p.worker_rfpll_ch7) {
+                                            assert(joint_case==JOINT_OK && freq_sdm[3]==0x31 &&
+                                                   freq_sdm[4]==0x66 && freq_sdm[5]==0x66 && freq_sdm[6]==0xe3);
+                                            ch7_coverage=true;
+                                        }
                                     }
                                     assert(sys[S31_MODEM_CLK_CONF1/4]==
                                            (clock_sequence[stores]^(joint_case==JOINT_CLOCK ? BIT(21) : 0)));
@@ -6024,6 +6061,8 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(ch7_coverage);
+    puts("S31_WORKER_RFPLL_CH7_MODEL_PASS fixed channel 7 exact masked SDM stores and complete joint RX inverse");
     assert(joint_coverage==((1ULL<<JOINT_END)-2));
     printf("S31_WORKER_MAC_ON_RX_MODEL_PASS %u cases, exact stores, guard drift and pinning\n", JOINT_END-1);
     assert(base_coverage==((1ULL<<BASE_END)-2));
