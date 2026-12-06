@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Verify finite D65 and D66 window records using fixed geometry."""
+"""Verify finite D65 through D67 window records using fixed geometry."""
 import re
 import struct
 
-def validate(log, base, *, release=False):
-    profile = "D66" if release else "D65"
+def validate(log, base, *, release=False, sniffer=False):
+    profile = "D67" if sniffer else "D66" if release else "D65"
+    release = release or sniffer
     def require(ok, message):
         if not ok:
             raise RuntimeError(profile + " " + message)
@@ -61,5 +62,28 @@ def validate(log, base, *, release=False):
                    *ordered[2:4], fe_stores[1], fe_verified[1], *ordered[4:], reset[0]]
     else:
         require(not fe_stores and not fe_verified, "unexpected FE release")
+    policy_stores = records(
+        "S31_MAC_RX_SNIFFER_STORE ",
+        r"S31_MAC_RX_SNIFFER_STORE attempt=([1-6]) addr=201040e4 from=([0-9a-f]{8}) to=([0-9a-f]{8})",
+    )
+    policy_pairs = records(
+        "S31_MAC_RX_SNIFFER_VERIFIED ",
+        r"S31_MAC_RX_SNIFFER_VERIFIED attempt=([1-6]) addr=201040e4 pair=([0-9a-f]{8})/([0-9a-f]{8})",
+    )
+    if sniffer:
+        words = ("0001e7c0", "0003e7c0", "0003e6c0", "0003e440", "0003e6c0", "0003e7c0", "0001e7c0")
+        require([r.groups() for r in policy_stores] == [
+            (str(i), old, new) for i, (old, new) in enumerate(zip(words, words[1:]), 1)
+        ], "policy store words")
+        require([r.groups() for r in policy_pairs] == [
+            (str(i), word, word) for i, word in enumerate(words[1:], 1)
+        ], "policy readbacks")
+        edges = [record for pair in zip(policy_stores, policy_pairs) for record in pair]
+        install_at = ordered.index(fe_stores[0])
+        restore_at = ordered.index(fe_verified[1]) + 1
+        ordered[restore_at:restore_at] = edges[6:]
+        ordered[install_at:install_at] = edges[:6]
+    else:
+        require(not policy_stores and not policy_pairs, "unexpected sniffer policy")
     require(all(log.index(a.group(0))<log.index(b.group(0)) for a,b in zip(ordered,ordered[1:])), "transition order")
     return m.group(0)

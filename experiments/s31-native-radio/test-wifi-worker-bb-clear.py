@@ -637,10 +637,24 @@ static unsigned window_case, window_analog, window_stores, window_logs, window_w
 static unsigned window_reads, window_hold, window_summary, window_raw;
 static u64 window_coverage;
 static unsigned release_logs, release_stores, release_verified;
+enum {
+    SNIFF_OK=1, SNIFF_RAW, SNIFF_DROP, SNIFF_SECOND=SNIFF_DROP+6,
+    SNIFF_PRE_GRANT=SNIFF_SECOND+6, SNIFF_POST_TX=SNIFF_PRE_GRANT+6,
+    SNIFF_DESC=SNIFF_POST_TX+6, SNIFF_TIME, SNIFF_END,
+};
+static const u32 sniffer_words[]={0x1e7c0,0x3e7c0,0x3e6c0,0x3e440,0x3e6c0,0x3e7c0,0x1e7c0};
+static unsigned sniffer_case, sniffer_logs, sniffer_stores, sniffer_verified, sniffer_reads;
+static u64 sniffer_coverage;
+static bool window_raw_candidate(void)
+{
+    return window_case==WIN_WRITEBACK || sniffer_case==SNIFF_RAW;
+}
 static bool release_case(void) { return window_case>=REL_OK; }
 static bool window_skipped(void) { return window_case==WIN_D64_FAULT || window_case==REL_D64_FAULT; }
 static bool window_success(void)
 {
+    if (sniffer_case)
+        return sniffer_case<=SNIFF_RAW;
     return window_case==WIN_OK || window_case==WIN_WRITEBACK ||
            window_case==WIN_GATE_ALREADY_ENABLED || window_case==REL_OK;
 }
@@ -999,6 +1013,8 @@ static void *dma_alloc_coherent(void *dev, size_t size, dma_addr_t *dma, int fla
     assert(dev==&dma_pdev.dev);
     assert(size == sizeof(dma_block) && flags == GFP_KERNEL && !dma_allocs++);
     *dma = mac_dma_handle();
+    /* Model a fresh zeroed coherent allocation, not prior test contents. */
+    memset(dma_block, 0, sizeof(dma_block));
     return dma_block;
 }
 static void dma_free_coherent(void *dev, size_t size, void *cpu, dma_addr_t dma)
@@ -1058,6 +1074,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_reload, worker_mac_on_rx_format, worker_mac_on_rx_enable;
     bool worker_mac_on_rx_window;
     bool worker_mac_on_rx_release;
+    bool worker_mac_on_rx_sniffer;
     bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
     unsigned mac_clock_attempted, mac_clock_verified;
@@ -1510,6 +1527,36 @@ static void mock_dev_info(const char *fmt, ...)
         va_end(args);
         ++freq_logs;
     }
+    if (strstr(fmt,"S31_MAC_RX_SNIFFER_STORE ")==fmt ||
+        strstr(fmt,"S31_MAC_RX_SNIFFER_VERIFIED ")==fmt) {
+        bool verified=strstr(fmt,"VERIFIED")!=NULL;
+        unsigned edge=verified ? ++sniffer_verified : ++sniffer_logs;
+        va_list args;
+
+        assert(window_active() && sniffer_case && edge<=6 && window_analog==20);
+        assert(window_stores==(edge<=3 ? 0u : 2u));
+        assert(release_verified==(edge<=3 ? 0u : 2u));
+        assert(mac_regs[0]==MAC_DISABLED_CTRL && fe[0x890/4]==0x4080ca50);
+        assert(!dma_frees && iso_claims==ARRAY_SIZE(iso_addrs));
+        va_start(args,fmt);
+        assert(va_arg(args,unsigned)==edge);
+        assert(va_arg(args,unsigned)==sniffer_words[verified ? edge : edge-1]);
+        assert(va_arg(args,unsigned)==sniffer_words[edge]);
+        va_end(args);
+        assert(survey_regs[2]==sniffer_words[verified ? edge : edge-1]);
+        if (verified) {
+            assert(sniffer_reads>=4 && sniffer_stores==edge);
+        } else {
+            assert(sniffer_stores==edge-1 && sniffer_verified==edge-1);
+            if (sniffer_case==SNIFF_PRE_GRANT+edge-1)
+                grant_lost=true;
+            if (sniffer_case==SNIFF_DESC && edge==2)
+                dma_block[8]^=1;
+            if (sniffer_case==SNIFF_TIME && edge==4)
+                now_us+=4000001;
+        }
+        return;
+    }
     if (strstr(fmt,"S31_MAC_RX_RELEASE_STORE ")==fmt ||
         strstr(fmt,"S31_MAC_RX_RELEASE_VERIFIED ")==fmt) {
         bool verified=strstr(fmt,"VERIFIED")!=NULL;
@@ -1520,6 +1567,8 @@ static void mock_dev_info(const char *fmt, ...)
 
         assert(window_active() && release_case() && edge<=2 && window_analog==20);
         assert(window_stores==2*(edge-1) && mac_regs[0]==MAC_DISABLED_CTRL);
+        if (sniffer_case)
+            assert(sniffer_verified==3 && survey_regs[2]==0x3e440);
         assert(!dma_frees && iso_claims==ARRAY_SIZE(iso_addrs));
         va_start(args,fmt);
         assert(!strcmp(va_arg(args,const char *),edge==1 ? "release" : "restore"));
@@ -1562,10 +1611,14 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         assert(!strcmp(va_arg(args,const char *),window_success() ? "observed" : "failed"));
         (void)va_arg(args,const char *);
-        assert(!strcmp(va_arg(args,const char *),window_case==WIN_WRITEBACK ? "raw-candidate" :
+        assert(!strcmp(va_arg(args,const char *),window_raw_candidate() ? "raw-candidate" :
                        window_success() ? "no-frame-evidence" : "unverified"));
-        assert(va_arg(args,unsigned)==(window_case==WIN_WRITEBACK));
-        assert(va_arg(args,unsigned)==(window_case==WIN_WRITEBACK));
+        unsigned changed_ctrl=va_arg(args,unsigned);
+        unsigned changed_buffers=va_arg(args,unsigned);
+        if (changed_ctrl!=window_raw_candidate() || changed_buffers!=window_raw_candidate())
+            fprintf(stderr,"window=%u sniffer=%u counts=%u/%u\n",
+                    window_case,sniffer_case,changed_ctrl,changed_buffers);
+        assert(changed_ctrl==window_raw_candidate() && changed_buffers==window_raw_candidate());
         assert(va_arg(args,int)==200000);
         (void)va_arg(args,s64);
         assert(va_arg(args,int)==window_disable_verified());
@@ -2395,6 +2448,12 @@ static bool joint_active(void)
 static u32 readl(void *addr)
 {
     if (window_active()) {
+        if (addr==survey_regs+2 && sniffer_case) {
+            if (sniffer_stores && ++sniffer_reads==2 &&
+                sniffer_case==SNIFF_SECOND+sniffer_stores-1)
+                return survey_regs[2]^1;
+            return survey_regs[2];
+        }
         for (unsigned i=0;i<ARRAY_SIZE(iso_regs);i++)
             if (addr==&iso_regs[i])
                 return iso_regs[i];
@@ -3022,6 +3081,21 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||(mac_case && addr==sys+0x10/4)||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (window_active() && addr==survey_regs+2) {
+        unsigned edge=++sniffer_stores;
+
+        assert(sniffer_case && edge<=6 && sniffer_logs==edge && sniffer_verified==edge-1);
+        assert(window_stores==(edge<=3 ? 0u : 2u) && release_verified==(edge<=3 ? 0u : 2u));
+        assert(survey_regs[2]==sniffer_words[edge-1] && value==sniffer_words[edge]);
+        assert(mac_regs[0]==MAC_DISABLED_CTRL && mac_regs[1]==MAC_D51_BASE);
+        assert(fe[0x890/4]==0x4080ca50 && sys[0x14/4]==0x001be7ff && !dma_frees);
+        sniffer_reads=0;
+        if (sniffer_case!=SNIFF_DROP+edge-1)
+            survey_regs[2]=value;
+        if (sniffer_case==SNIFF_POST_TX+edge-1)
+            iso_regs[0]^=1;
+        return;
+    }
     if (window_active() && release_case() && addr==fe+0x890/4 &&
         window_analog==20 && release_stores<2) {
         unsigned edge=++release_stores;
@@ -3053,6 +3127,8 @@ static void writel(u32 value,void *addr)
         assert(value==(MAC_DISABLED_CTRL|(attempt==1 ? BIT(31) : 0)));
         if (release_case())
             assert(release_stores==1 && release_verified==1);
+        if (sniffer_case)
+            assert(sniffer_stores==3 && sniffer_verified==3 && survey_regs[2]==0x3e440);
         if ((attempt==2 && (window_case==WIN_DISABLE_FAULT || window_case==REL_DISABLE_DROP)) ||
             (attempt==1 && window_case==REL_ENABLE_DROP))
             return;
@@ -3258,6 +3334,8 @@ static void writel(u32 value,void *addr)
             assert(window_stores==2 && mac_regs[0]==MAC_DISABLED_CTRL);
             if (release_case())
                 assert(release_stores==2 && release_verified==2);
+            if (sniffer_case)
+                assert(sniffer_verified==6 && survey_regs[2]==0x1e7c0);
         }
 
         assert(!state_stopped);
@@ -4305,7 +4383,7 @@ static void usleep_range(unsigned min,unsigned max)
     if (window_active()) {
         assert(min==200000 && max==201000 && !window_hold++ && window_stores==1);
         now_us+=min;
-        switch (window_case) {
+        switch (window_raw_candidate() ? WIN_WRITEBACK : window_case) {
         case WIN_WRITEBACK:
             s31_rx_dma_put_word(dma_block,(64U<<14)|2216);
             dma_block[S31_RX_DMA_DESC_BYTES+7]=0x5a;
@@ -4486,6 +4564,9 @@ static void reset(void)
     enable_case=enable_stores=enable_store_logs=enable_words=enable_summary=0;
     p.worker_mac_on_rx_window=false;
     p.worker_mac_on_rx_release=false;
+    p.worker_mac_on_rx_sniffer=false;
+    sniffer_case=sniffer_logs=sniffer_stores=sniffer_verified=sniffer_reads=0;
+    survey_regs[2]=sniffer_words[0];
     release_logs=release_stores=release_verified=0;
     window_case=window_analog=window_stores=window_logs=window_wmbs=0;
     window_reads=window_hold=window_summary=window_raw=0;
@@ -4600,7 +4681,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[68]; };
+struct device_node { const char *flags[69]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -4885,6 +4966,20 @@ static void test_bias_profiles(void)
     np.flags[66]=S31_RUNTIME_MAC_ON_RX_WINDOW_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_release && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    assert(!p.worker_mac_on_rx_sniffer);
+    np.flags[68]=S31_RUNTIME_MAC_ON_RX_SNIFFER_DT;
+    for (unsigned i=0;i<68;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_sniffer && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    np.flags[68]=NULL;
     np.flags[67]=NULL;
     np.flags[66]=NULL;
     np.flags[65]=NULL;
@@ -5346,7 +5441,7 @@ int main(void)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     for(unsigned release=0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END-16 :
+    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         bool filter=release==6 && scenario>=rf_through_rc;
@@ -5569,6 +5664,10 @@ int main(void)
                                                                                                 iso_case=enable_case-ENABLE_END+1;
                                                                                                 if (iso_case>=ISO_END) {
                                                                                                     window_case=iso_case-ISO_END+1;
+                                                                                                    if (window_case>=WIN_END) {
+                                                                                                        sniffer_case=window_case-WIN_END+1;
+                                                                                                        window_case=REL_OK;
+                                                                                                    }
                                                                                                     iso_case=window_skipped() ? ISO_DESC_AFTER : ISO_OK;
                                                                                                 }
                                                                                                 enable_case=ENABLE_OK;
@@ -5661,6 +5760,7 @@ int main(void)
                                                                         p.worker_mac_on_rx_enable=enable_case!=0;
                                                                         p.worker_mac_on_rx_window=window_case!=0;
                                                                         p.worker_mac_on_rx_release=release_case();
+                                                                        p.worker_mac_on_rx_sniffer=sniffer_case!=0;
                                                                         p.worker_mac_on_tx_isolation=iso_case!=0;
                                                                         p.b->granted=true;
                                                                         p.b->runtime_owner=&p;
@@ -6070,7 +6170,25 @@ int main(void)
                                             unsigned analog=window_success() ? JOINT_STORES :
                                                 window_case>=WIN_PRE_GRANT ? 20 : 0;
 
-                                            if (release_case()) {
+                                            if (sniffer_case) {
+                                                unsigned edge=6;
+                                                bool pre=false;
+
+                                                if (sniffer_case>=SNIFF_DROP && sniffer_case<SNIFF_DESC) {
+                                                    edge=(sniffer_case-SNIFF_DROP)%6+1;
+                                                    pre=sniffer_case>=SNIFF_PRE_GRANT && sniffer_case<SNIFF_POST_TX;
+                                                } else if (sniffer_case==SNIFF_DESC || sniffer_case==SNIFF_TIME) {
+                                                    edge=sniffer_case==SNIFF_DESC ? 2 : 4;
+                                                    pre=true;
+                                                }
+                                                count=edge<=3 ? 0 : 2;
+                                                assert(sniffer_logs==edge && sniffer_stores==edge-pre);
+                                                assert(sniffer_verified==edge-!window_success());
+                                                assert(release_logs==count && release_stores==count &&
+                                                       release_verified==count);
+                                                assert(!(sniffer_coverage & (1ULL<<sniffer_case)));
+                                                sniffer_coverage|=1ULL<<sniffer_case;
+                                            } else if (release_case()) {
                                                 unsigned i=window_case-REL_OK;
 
                                                 count=release_results[i].ctrl;
@@ -6086,8 +6204,11 @@ int main(void)
                                             assert(window_summary==1 && window_stores==count &&
                                                    window_logs==count && window_analog==analog);
                                             assert(!dma_frees && iso_claims==ARRAY_SIZE(iso_addrs));
-                                            assert(!(window_coverage & (1ULL<<window_case)));
-                                            window_coverage|=1ULL<<window_case;
+                                            if (!sniffer_case) {
+                                                assert(!sniffer_logs && !sniffer_stores && !sniffer_verified);
+                                                assert(!(window_coverage & (1ULL<<window_case)));
+                                                window_coverage|=1ULL<<window_case;
+                                            }
                                         }
                                         iso_coverage|=1ULL<<iso_case;
                                     } else {
@@ -7189,6 +7310,9 @@ int main(void)
         }
         assert(words[42]==0x000663 && words[43]==0xaf006a && words[44]==0x7f016a);
     }
+    assert(sniffer_coverage==((1ULL<<SNIFF_END)-2));
+    printf("S31_WORKER_MAC_RX_SNIFFER_MODEL_PASS %u cases, exact policy edges and terminal pinning\n",
+           SNIFF_END-1);
     assert(window_coverage==((1ULL<<WIN_END)-2));
     printf("S31_WORKER_MAC_RX_WINDOW_MODEL_PASS %u cases, fixed snapshots and guarded stores\n", REL_OK-1);
     printf("S31_WORKER_MAC_RX_RELEASE_MODEL_PASS %u cases, exact FE edges and terminal pinning\n", WIN_END-REL_OK);

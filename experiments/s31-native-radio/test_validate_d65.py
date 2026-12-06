@@ -82,3 +82,54 @@ for invalid in (
         continue
     raise AssertionError("invalid D66 log accepted")
 print("D66_HOST_PARSER_SYNTHETIC_PASS")
+
+
+def sniffer_fixture(changed):
+    lines = release_fixture(changed).splitlines()
+    install = [
+        "S31_MAC_RX_SNIFFER_STORE attempt=1 addr=201040e4 from=0001e7c0 to=0003e7c0",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=1 addr=201040e4 pair=0003e7c0/0003e7c0",
+        "S31_MAC_RX_SNIFFER_STORE attempt=2 addr=201040e4 from=0003e7c0 to=0003e6c0",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=2 addr=201040e4 pair=0003e6c0/0003e6c0",
+        "S31_MAC_RX_SNIFFER_STORE attempt=3 addr=201040e4 from=0003e6c0 to=0003e440",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=3 addr=201040e4 pair=0003e440/0003e440",
+    ]
+    restore = [
+        "S31_MAC_RX_SNIFFER_STORE attempt=4 addr=201040e4 from=0003e440 to=0003e6c0",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=4 addr=201040e4 pair=0003e6c0/0003e6c0",
+        "S31_MAC_RX_SNIFFER_STORE attempt=5 addr=201040e4 from=0003e6c0 to=0003e7c0",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=5 addr=201040e4 pair=0003e7c0/0003e7c0",
+        "S31_MAC_RX_SNIFFER_STORE attempt=6 addr=201040e4 from=0003e7c0 to=0001e7c0",
+        "S31_MAC_RX_SNIFFER_VERIFIED attempt=6 addr=201040e4 pair=0001e7c0/0001e7c0",
+    ]
+    return [*lines[:3], *install, *lines[3:9], *restore, *lines[9:]]
+
+
+def reject_profile(lines, **profile):
+    try:
+        validate("\n".join(lines), base, **profile)
+    except RuntimeError:
+        return
+    raise AssertionError("invalid log accepted")
+
+
+for changed, evidence in ((False, "no-frame-evidence"), (True, "raw-candidate")):
+    sniffer_lines = sniffer_fixture(changed)
+    assert evidence in validate("\n".join(sniffer_lines), base, sniffer=True)
+    reject_profile(sniffer_lines, release=True)
+    reject_profile(release_fixture(changed).splitlines(), sniffer=True)
+    edges = [i for i, line in enumerate(sniffer_lines) if line.startswith("S31_MAC_RX_SNIFFER_")]
+    for index in edges:
+        reject_profile(sniffer_lines[:index] + sniffer_lines[index + 1:], sniffer=True)
+        invalid = sniffer_lines.copy()
+        invalid[index] = invalid[index].replace("201040e4", "20104c40")
+        reject_profile(invalid, sniffer=True)
+        invalid = sniffer_lines.copy()
+        invalid[index], invalid[index + 1] = invalid[index + 1], invalid[index]
+        reject_profile(invalid, sniffer=True)
+    invalid = [line.replace("to=0001e7c0", "to=0001e7cf") for line in sniffer_lines]
+    reject_profile(invalid, sniffer=True)
+    invalid = [line.replace("pair=0001e7c0/0001e7c0", "pair=0001e7c0/0001e7cf")
+               for line in sniffer_lines]
+    reject_profile(invalid, sniffer=True)
+print("D67_HOST_PARSER_SYNTHETIC_PASS")
