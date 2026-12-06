@@ -1,5 +1,22 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D70-B2 audit checkpoint — 2026-12-06
+
+Native RC_SLOW liveness remains UNKNOWN. Recovered exact D70-B SPL
+app/ELF and matched retained OpenSBI bytes to original FIT. S31 IDF
+uses dedicated TIMG0 calibration against XTAL; safe conditional route
+and register masks are recorded in the
+[D70-B2 audit](../../experiments/s31-native-radio/wifi-runtime-worker-rc-slow-d70b2-audit.md).
+The first original-flash U-Boot read-only preflight stopped at the
+actual prompt but timed out on a prompt-parser mismatch before MMIO.
+Full original flash digest PASS; runtime/UART completion pending
+RDC retrieval. Corrected script is prepared on W510. No new kernel,
+calibration writes, flash writes, or native RX/liveness PASS.
+Resume only after restored-runtime/UART-free evidence is available,
+then execute the read-only preflight, evaluate periodic data or
+one-shot ownership, and qualify actual native liveness before changing
+Wi-Fi routing.
+
 ## Update: D70-B completed on silicon — 2026-12-06
 
 Kernel 3d667e206aa1562d9e0eff455cba63bea3708a8d:
