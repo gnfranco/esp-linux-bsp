@@ -1,5 +1,51 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D70-B completed on silicon — 2026-12-06
+
+Kernel 3d667e206aa1562d9e0eff455cba63bea3708a8d:
+default-off root snapshot with paired guarded reads through existing
+LP AON and PMU mappings, no extra MMIO writes. The native RC_SLOW
+configuration prerequisites are now physically observed:
+
+| Address (all phases) | Raw | Meaning |
+|---|---|---|
+| 20701000 | 04000000 | RTC slow mux=0 (RC_SLOW) |
+| 20701004 | 00000000 | SOSC diagnostic probe output off |
+| 207040d0 | 40000000 | PD_OSC_CLK clear in LP active policy |
+
+9/9 root words, 3/3 route words, 51/51 D68 v1 words valid and
+stable. D68 v1 exact match, Wi-Fi route 0, LPCON gate 4, both
+WIFIPWR and COEX off. LOCK_UNKNOWN and RC_SLOW live=unknown.
+D70B_ROOT_DIAGNOSTIC_PHYSICAL_PASS, not RX/liveness PASS:
+no descriptor/buffer changes; hold requested 200000 us, elapsed
+425929 us. 3,002 independent channel-7 beacons, zero drops.
+Original full 16 MiB digest and runtime restored, UART_FREE,
+FINAL_STATUS=0. Evidence archive SHA-256:
+855e98e3d9682b538c612d2fa079f39cd8b5fb5e162bdaadda027f9b3a31f39e.
+All 25 manifest files verified. 116 model markers, extracted model,
+parser, strict checkpatch and RV32 XIP build passed.
+See [D70-B report](../../experiments/s31-native-radio/wifi-runtime-worker-lp-root-d70b.md).
+Private evidence Linvora research d70-b; W510 qualification-20261204/d70-b.
+Codex audits d70-b-audit and d70-b-liveness-audit.
+
+**Next D70-B2:** establish fresh oscillator liveness independent
+of native modem selector. The reference IDF verified app reaches
+startup only after nonzero 1024-cycle RC_SLOW calibration against
+XTAL; no captured frequency value or native equivalent. Native
+root configuration is compatible but not a liveness measurement.
+Audit the exact retained boot/LP owner and RTC-specific APM/PMS
+permission at 0x20706024, power/reset path and snapshot latch
+ownership before any RTC aperture access. The pinned RTC HAL uses
+an UPDATE WT bit27 at 0x20800010 before reading the 48-bit BUF0;
+an isolated, qualified pair with independent SYSTIMER timestamps
+would establish a positive tick delta. No stale buffer inference,
+no speculative strobe, root policy, LP core reset or alarm writes.
+An owned external clock-output measurement or audited dedicated
+TIMG0 calibration is an alternative if RTC ownership cannot be
+established. Only after liveness, isolate Wi-Fi source selection,
+then WIFIPWR. No upstream PR. The D70-A and earlier next-step
+instructions below are historical.
+
 ## Update: D70-A completed on silicon — 2026-12-06
 
 Kernel 587ab1e4af99c671aca0e9fc375b7a5dcf637570:
@@ -33,7 +79,7 @@ qualification-20261204/d70-a-{native,idf}; Codex audit d70-audit.
 Full 116 model PASS markers, optimized/sanitized extraction,
 parser QA, strict checkpatch and RV32 XIP build passed independently.
 
-**Next D70-B:** audit RC_SLOW root prerequisites and liveness without
+**Historical D70-A next D70-B:** audit RC_SLOW root prerequisites and liveness without
 root writes; qualify Wi-Fi LP selector bit 0 alone
 (0x2010f00c 0x0 -> 0x1 -> 0x0) with divider preserved, both COEX
 and WIFIPWR off (gate 0x4), exact guarded prestate and full inverse.

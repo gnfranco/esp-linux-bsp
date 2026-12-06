@@ -8,7 +8,7 @@ import runpy
 
 from test_validate_d68 import base, fixture
 from validate_d68 import PHASES
-from validate_d70 import validate_native, validate_reference
+from validate_d70 import validate_native, validate_reference, validate_root
 
 
 def reject(validate, lines):
@@ -72,3 +72,29 @@ with redirect_stdout(StringIO()):
     reject(validate_reference, [row.replace("beacons=2", "beacons=0") for row in baseline])
     reject(validate_reference, [row.replace("/00000007/", "/00000004/") for row in baseline])
 print("D70A_VALIDATOR_SYNTHETIC_PASS")
+
+
+lines = fixture(False)
+native = lines[:-4]
+expected = ((0x04000000, 0, 0x40000000), (0x04800000, 0x200, 0x80000000), (0, 0, 0))
+for phase, ns, snapshot, (root, probe, power) in zip(
+        PHASES, (1_000_000, 10_000_000, 210_000_000), lines[-4:-1], expected):
+    identity = f"v=1 generation=1 attempt=1 phase={phase} ns={ns}"
+    native += [
+        snapshot,
+        f"S31_RX_LP_ROUTE {identity} addr=2010f00c valid=1 reason=ok raw=00000000",
+        f"S31_RX_LP_ROOT {identity} valid=1 reason=ok live=unknown "
+        f"root={root:08x} probe={probe:08x} power={power:08x}",
+    ]
+native += lines[-1:]
+assert validate_root("\n".join(native), base) == expected
+assert validate_native("\n".join(native), base)[0] == (0, 0, 0)
+require_root = lambda log: validate_root(log, base)
+check_routes(require_root, native, "S31_RX_LP_ROOT ")
+for old, new in (("live=unknown", "live=proven"), ("power=40000000", "power=ffffffff"),
+                 ("generation=1", "generation=2"), ("ns=1000000", "ns=1000001")):
+    reject(require_root, [row.replace(old, new) if row.startswith("S31_RX_LP_ROOT ") else row
+                          for row in native])
+reject(require_root, [row.replace("raw=00000000", "raw=00000001")
+                      if row.startswith("S31_RX_LP_ROUTE ") else row for row in native])
+print("D70B_ROOT_VALIDATOR_SYNTHETIC_PASS")

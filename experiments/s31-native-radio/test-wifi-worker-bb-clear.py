@@ -1052,7 +1052,7 @@ struct s31_runtime {
     u64 deadline_ms, serviced_ms, started_ms;
 };
 struct s31_prepared_bench;
-struct backend {bool granted; struct s31_prepared_bench *runtime_owner; void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe,*rx_noise[2]; unsigned sar_checks;};
+struct s31_icg_bench {bool granted; struct s31_prepared_bench *runtime_owner; void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe,*rx_noise[2]; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
@@ -1076,7 +1076,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_release;
     bool worker_mac_on_rx_sniffer;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
-    bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_lp_route;
+    bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root;
     bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
     unsigned mac_clock_attempted, mac_clock_verified;
@@ -1092,7 +1092,7 @@ struct s31_prepared_bench {
     u32 bbpll_compare_latch[2];
     void *sys,*lp;
     u32 xtal;
-    struct backend *b;
+    struct s31_icg_bench *b;
     u32 held_fe[3];
     bool worker_write,worker_bb_checked,worker_fe_off;
     unsigned worker_fe_stage,worker_freq_stage;
@@ -1128,7 +1128,7 @@ static const struct { u32 *addr; u32 value; } rx_registers[] = {
 };
 static u32 pmu[0x400/4],ana[0x40/4];
 static u32 bb80;
-static struct backend b={.fe=fe,.pmu=pmu,.ana=ana,.bb80=&bb80};
+static struct s31_icg_bench b={.fe=fe,.pmu=pmu,.ana=ana,.bb80=&bb80};
 static struct s31_runtime r;
 static struct s31_prepared_bench p={.runtime=&r,.sys=sys,.lp=lp,.b=&b};
 static void *s31_owner_dev;
@@ -5007,6 +5007,15 @@ static void test_bias_profiles(void)
     }
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_lp_route && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    assert(!p.worker_mac_on_rx_lp_root);
+    np.flags[71]=S31_RUNTIME_MAC_ON_RX_LP_ROOT_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_lp_root && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    np.flags[70]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[70]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[70]=S31_RUNTIME_MAC_ON_RX_LP_ROUTE_DT;
     np.flags[71]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[71]=NULL;

@@ -9,12 +9,18 @@ import re
 from validate_d68 import PHASES, RECORD, TAG, validate as validate_d68
 
 NATIVE_TAG = "S31_RX_LP_ROUTE "
+ROOT_TAG = "S31_RX_LP_ROOT "
 REFERENCE_TAG = "D70_IDF_LP_ROUTE "
 TAIL = r" addr=2010f00c valid=1 reason=ok raw=([0-9a-f]{8})"
 PHASE = r"(PRE|POST_RX|POST_WINDOW)"
 NATIVE = re.compile(
     NATIVE_TAG + r"v=1 generation=([1-9][0-9]*) attempt=1 phase=" + PHASE
     + r" ns=([1-9][0-9]*)" + TAIL
+)
+ROOT = re.compile(
+    ROOT_TAG + r"v=1 generation=([1-9][0-9]*) attempt=1 phase=" + PHASE
+    + r" ns=([1-9][0-9]*) valid=1 reason=ok live=unknown"
+    + r" root=([0-9a-f]{8}) probe=([0-9a-f]{8}) power=([0-9a-f]{8})"
 )
 REFERENCE = re.compile(
     REFERENCE_TAG + r"phase=" + PHASE + r" addr=2010f00c begin_us=(\d+) end_us=(\d+)"
@@ -58,6 +64,24 @@ def validate_native(log, base):
     return words, re.search(r" evidence=(no-frame-evidence|raw-candidate) ", summary)[1]
 
 
+def validate_root(log, base):
+    routes, _ = validate_native(log, base)
+    if any(routes):
+        raise RuntimeError("D70-B requires native route zero in all phases")
+    roots = records(log, ROOT_TAG, ROOT)
+    if len(roots) != len(PHASES) or any(row is None for _, row in roots):
+        raise RuntimeError("D70-B missing or invalid LP root record")
+    words = []
+    for (index, root), (route_index, route) in zip(roots, records(log, NATIVE_TAG, NATIVE)):
+        if index != route_index + 1 or root.group(1, 2, 3) != route.group(1, 2, 3):
+            raise RuntimeError("D70-B LP root record does not match its route")
+        sample = tuple(int(word, 16) for word in root.group(4, 5, 6))
+        if 0xffffffff in sample:
+            raise RuntimeError("D70-B invalid all-ones LP root word")
+        words.append(sample)
+    return tuple(words)
+
+
 def validate_reference(log):
     evidence = d68c.validate(log)
     snapshots = [(index, d68c.SNAP.fullmatch(line))
@@ -82,12 +106,21 @@ def main():
     parser.add_argument("--native", type=Path)
     parser.add_argument("--base", type=lambda value: int(value, 0), help="native DMA base")
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--root", action="store_true", help="require D70-B native root observations")
     args = parser.parse_args()
     if not (args.native or args.reference) or (args.native is None) != (args.base is None):
         parser.error("supply --native with --base, --reference, or both")
+    if args.root and args.native is None:
+        parser.error("--root requires --native")
     try:
         if args.native:
-            native, evidence = validate_native(args.native.read_text(), args.base)
+            log = args.native.read_text()
+            native, evidence = validate_native(log, args.base)
+            if args.root:
+                for phase, (root, probe, power) in zip(PHASES, validate_root(log, args.base)):
+                    print(f"D70B_ROOT_CONFIG phase={phase} slow_sel={(root >> 23) & 7} "
+                          f"sosc_probe_en={(probe >> 9) & 1} osc_pd_policy={power >> 31} "
+                          "live=unknown")
             report_words("NATIVE_ROUTE", native)
             print(f"D70A_NATIVE_FRAME_EVIDENCE {evidence}")
         if args.reference:

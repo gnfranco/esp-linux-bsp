@@ -175,6 +175,7 @@ static void dev_info(void *dev, const char *fmt, ...)
         if (case_id == COEX_LATE_REFUSAL && strstr(line, "edge=set"))
             now += 3900000000LL;
     }
+    assert(!strstr(fmt, "S31_RX_LP_ROOT"));
     if (strstr(fmt, "S31_RX_LP_ROUTE")) {
         assert(case_id >= ROUTE_ZERO && hw_ctrl == 0x0005b000);
         route_logs++;
@@ -196,14 +197,20 @@ static void dev_info(void *dev, const char *fmt, ...)
 struct runtime {
     struct { struct { struct { unsigned long long generation; } live; } lease; } session;
 };
-struct backend { void *pmu, *ana, *rx_agc; };
+struct s31_icg_bench { void *pmu, *ana, *rx_agc, *lp_aon; };
+static int regmap_read(void *map, unsigned offset, u32 *word)
+{
+    /* D70-B is default-off in this legacy window model. */
+    assert(!"unexpected LP AON read");
+    return !map && offset && word;
+}
 struct s31_prepared_bench {
-    struct backend *b;
+    struct s31_icg_bench *b;
     struct runtime *runtime;
     void *sys, *lp, *dev;
     bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_sniffer, worker_mac_on_rx_release;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
-    bool worker_mac_on_rx_lp_route;
+    bool worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
 };
@@ -359,7 +366,7 @@ int main(void)
         u32 expected[] = {0x0005b000, 42, 0x0001e7c0};
         struct s31_mac_rx_window w = {};
         struct runtime r = {.session.lease.live.generation = 1};
-        struct backend b = {pmu, case_id == 7 ? NULL : ana, agc};
+        struct s31_icg_bench b = {pmu, case_id == 7 ? NULL : ana, agc, NULL};
         struct s31_prepared_bench p = {
             .b = &b, .runtime = &r, .sys = sys, .lp = lp,
             .worker_mac_on_rx_phy_snapshot = case_id != 0 && case_id != COEX_NO_SNAPSHOT,
