@@ -45,3 +45,40 @@ reject(f.replace("attempt=1","attempt=2",1))
 ls=f.splitlines();ls[2],ls[3]=ls[3],ls[2];reject("\n".join(ls))
 reject(f.replace("offset=32","offset=33",1))
 print("D65_HOST_PARSER_SYNTHETIC_PASS")
+
+
+def release_fixture(changed):
+    lines = fixture(changed).splitlines()
+    return "\n".join([
+        "S31_MAC_TX_ISOLATION outcome=observed stage=complete checkpoints=3 pairs=33 pinned=1",
+        *lines[:2],
+        "S31_MAC_RX_RELEASE_STORE edge=release from=4080ca50 to=4080c850",
+        "S31_MAC_RX_RELEASE_VERIFIED edge=release fe=4080c850",
+        *lines[2:4],
+        "S31_MAC_RX_RELEASE_STORE edge=restore from=4080c850 to=4080ca50",
+        "S31_MAC_RX_RELEASE_VERIFIED edge=restore fe=4080ca50",
+        *lines[4:],
+        "S31_MAC_CLOCK_RESET_REQUIRED generation=1 outcome=observed attempted=2 verified=2 restored=0 cac_changed=1",
+    ])
+
+
+for changed in (False, True):
+    assert "observed" in validate(release_fixture(changed), base, release=True)
+reject(release_fixture(False))
+release_lines = release_fixture(True).splitlines()
+reordered = release_lines.copy()
+reordered[6], reordered[7] = reordered[7], reordered[6]
+for invalid in (
+    reordered,
+    release_lines[:4] + release_lines[5:],
+    release_lines[:-1],
+    release_lines[1:],
+    [line.replace("to=4080c850", "to=4080c050") for line in release_lines],
+    [line.replace("analog_restored=1", "analog_restored=0") for line in release_lines],
+):
+    try:
+        validate("\n".join(invalid), base, release=True)
+    except RuntimeError:
+        continue
+    raise AssertionError("invalid D66 log accepted")
+print("D66_HOST_PARSER_SYNTHETIC_PASS")
