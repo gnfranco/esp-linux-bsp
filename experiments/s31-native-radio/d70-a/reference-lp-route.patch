@@ -1,0 +1,23 @@
+--- a/main/reference.c
++++ b/main/reference.c
+@@ -47,0 +48,2 @@
++_Static_assert(MODEM_LPCON_WIFI_LP_CLK_CONF_REG == 0x2010f00c, "S31 Wi-Fi LP route");
++
+@@ -54,0 +57,2 @@
++    uint32_t lp_route;
++    bool lp_route_valid;
+@@ -124,0 +129,9 @@
++    /* D70-A: one extra read only, in the same live domain and phase. */
++    if (s->valid == FULL_VALID && live_rf_active() &&
++        ana_active(REG_READ(PMU_ANA_PERI_PWR_CTRL_REG),
++                   REG_READ(MODEM_LPCON_CLK_CONF_REG))) {
++        s->lp_route = REG_READ(MODEM_LPCON_WIFI_LP_CLK_CONF_REG);
++        s->lp_route_valid = s->lp_route != UINT32_MAX && live_rf_active() &&
++            ana_active(REG_READ(PMU_ANA_PERI_PWR_CTRL_REG),
++                       REG_READ(MODEM_LPCON_CLK_CONF_REG));
++    }
+@@ -216,0 +230,4 @@
++    printf("D70_IDF_LP_ROUTE phase=%s addr=2010f00c begin_us=%" PRId64
++           " end_us=%" PRId64 " valid=%u raw=%08" PRIx32 "\n",
++           phase, s->begin_us, s->end_us, (unsigned)s->lp_route_valid,
++           s->lp_route);

@@ -1,5 +1,48 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D70-A completed on silicon — 2026-12-06
+
+Kernel 587ab1e4af99c671aca0e9fc375b7a5dcf637570:
+default-off guarded read-only LPCON Wi-Fi LP route snapshot, separate
+from the unchanged 17-word D68 vector; no additional MMIO writes.
+D70-A established a repeatable operational differential:
+
+| Field (PRE/POST_RX/POST_WINDOW) | Native | Receiving IDF |
+|---|---|---|
+| WIFI_LP_CLK_CONF 0x2010f00c | 00000000 | 00000001 |
+| Selector / divisor field | none / 0 | OSC_SLOW / 0 |
+| Gate 0x2010f018 | 00000004 | 00000007 |
+| Power state 0x2010f020 | 66660000 | 66660000 |
+| Frame evidence | none | 1 validated beacon |
+
+Both physical runs: 51/51 original words and 3/3 additional route
+words valid, LOCK_UNKNOWN. Native v1 matches D68 exactly; no
+descriptor/buffer changes. Native D70A_NATIVE_ROUTE_PHYSICAL_PASS,
+200000 us requested, 323203 us elapsed; 3,058 independent external
+beacons, zero drops. IDF validated one actual received channel-7
+beacon in 200 ms; 961 independent beacons, zero drops.
+Both runs restored full original 16 MiB digest and runtime; UART_FREE,
+FINAL_STATUS=0. All 25 files in each evidence manifest reverified.
+Native archive SHA-256:
+4a7c17b1c2a4f3a999f6caf66619bc81cce1ee9029cc14719f96e07faf1fa3fd.
+IDF archive SHA-256:
+9e4711a1a29e26b6aa276d86efefa5adef73c80b26daf955fc0cf9aed5a0e4be.
+See [D70-A report](../../experiments/s31-native-radio/wifi-runtime-worker-lp-route-d70a.md).
+Private evidence: Linvora research d70-a/{native,idf}; W510
+qualification-20261204/d70-a-{native,idf}; Codex audit d70-audit.
+Full 116 model PASS markers, optimized/sanitized extraction,
+parser QA, strict checkpatch and RV32 XIP build passed independently.
+
+**Next D70-B:** audit RC_SLOW root prerequisites and liveness without
+root writes; qualify Wi-Fi LP selector bit 0 alone
+(0x2010f00c 0x0 -> 0x1 -> 0x0) with divider preserved, both COEX
+and WIFIPWR off (gate 0x4), exact guarded prestate and full inverse.
+Only after source qualification, separate WIFIPWR trial (0x4 -> 0x5
+-> 0x4), holding the qualified route and restoring it after gate
+disable. Selection does not prove clock propagation, frequency or RFPLL
+lock. No native frame yet. No upstream PR. D69 and earlier next-step
+instructions below are historical.
+
 ## Update: D69 completed on silicon — 2026-12-06
 
 Kernel 5977fbce4d08c91f921161f0135dbe39b58f31ee:
@@ -19,7 +62,7 @@ Artifacts: Linvora runtime-worker-coex-69, audit d69-audit, W510 d69.
 Full 116 model PASS markers, optimized/sanitized D68/D69 extraction,
 parser QA, strict checkpatch and RV32 XIP build passed.
 
-**Next D70:** WIFIPWR clock bit 0 as a separate discriminant with COEX
+**Historical D69 next D70:** WIFIPWR clock bit 0 as a separate discriminant with COEX
 off, not a simultaneous 0x7 replay. Exact pinned SDK Wi-Fi LP source
 selection and divider are configured before WIFIPWR enable. First
 establish whether 0x2010f00c (WIFI_LP_CLK_CONF, selector/divider) is
