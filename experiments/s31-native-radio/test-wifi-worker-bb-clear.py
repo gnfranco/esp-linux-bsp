@@ -1075,6 +1075,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_window;
     bool worker_mac_on_rx_release;
     bool worker_mac_on_rx_sniffer;
+    bool worker_mac_on_rx_phy_snapshot;
     bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
     unsigned mac_clock_attempted, mac_clock_verified;
@@ -4681,7 +4682,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[69]; };
+struct device_node { const char *flags[70]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -4979,6 +4980,20 @@ static void test_bias_profiles(void)
     }
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_sniffer && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    assert(!p.worker_mac_on_rx_phy_snapshot);
+    np.flags[69]=S31_RUNTIME_MAC_ON_RX_PHY_SNAPSHOT_DT;
+    for (unsigned i=0;i<69;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_phy_snapshot && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    np.flags[69]=NULL;
     np.flags[68]=NULL;
     np.flags[67]=NULL;
     np.flags[66]=NULL;

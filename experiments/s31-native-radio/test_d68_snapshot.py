@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the extracted D68 capture, report and D67 window control flow."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+source = (Path(sys.argv[1]) / "drivers/soc/esp32s31-wifi-irq.c").read_text()
+
+
+def section(first, last):
+    return source[source.index(first):source.index(last, source.index(first))]
+
+
+model = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int64_t ktime_t;
+typedef long long s64;
+typedef unsigned dma_addr_t;
+#define __iomem
+#define noinline
+#define U32_MAX UINT32_MAX
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define BIT(x) (1u << (x))
+#define GENMASK(h,l) ((UINT32_MAX >> (31-(h))) & (UINT32_MAX << (l)))
+#define S31_RF_PWC 0x184
+#define S31_RF_PWC_ON 0xffff0000u
+#define S31_PMU_CLK_STATE0 0x1c8
+#define S31_MODEM_CLK_CONF1 0x14
+#define S31_ANA_CONF1 0x1c
+#define S31_ANA_CONF2 0x20
+#define S31_MAC_RX_FE_FORCED_OFF 0x4080ca50
+#define S31_MAC_RX_FE_RELEASED 0x4080c850
+#define S31_MAC_RELOAD_CTRL 0
+#define S31_MAC_RELOAD_BASE 1
+#define S31_MAC_RX_POLICY 2
+#define S31_MAC_RELOAD_CLEARED 1
+#define S31_RX_AGC_GATE 0
+#define S31_RX_AGC_DISABLE BIT(29)
+#define S31_MAC_ON_RX_WINDOW_MS 4000
+#define S31_MAC_RX_WINDOW_US 200000
+#define EIO 5
+#define dma_wmb() ((void)0)
+#define min(a,b) ((a)<(b)?(a):(b))
+#define ktime_before(a,b) ((a)<(b))
+#define ktime_add_us(a,b) ((a)+(b)*1000LL)
+#define ktime_us_delta(a,b) (((a)-(b))/1000)
+static ktime_t now, hold_start;
+static unsigned phys_reads, writes, logs, fe_state, case_id;
+static u32 hw_ctrl, policy, stores[16];
+static unsigned addresses[51];
+static unsigned char pmu[0x400], sys[0x34], lp[0x5c], ana[0x40];
+static unsigned char agc[4], dma_data[4];
+static bool snapshot_guard, first_dma_check_after_hold;
+static const unsigned expected_addresses[] = {
+    0x2070401c, 0x20704184, 0x207041c8, 0x207041cc, 0x207041d0, 0x207041d4, 0x20704208,
+    0x20109c04, 0x20109c0c, 0x20109c14, 0x2010f018, 0x2010f020,
+    0x2010f800, 0x2010f804, 0x2010f818, 0x2010f81c, 0x2010f820
+};
+static ktime_t ktime_get(void) { return ++now; }
+
+static u32 readl(void *addr)
+{
+    uintptr_t a = (uintptr_t)addr;
+    const struct { unsigned char *ptr; size_t len; unsigned address; } blocks[] = {
+        {pmu, sizeof(pmu), 0x20704000}, {sys, sizeof(sys), 0x20109c00},
+        {lp, sizeof(lp), 0x2010f000}, {ana, sizeof(ana), 0x2010f800},
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(blocks); i++) {
+        uintptr_t offset = a - (uintptr_t)blocks[i].ptr;
+        if (offset >= blocks[i].len)
+            continue;
+        assert(phys_reads < ARRAY_SIZE(addresses));
+        assert((hw_ctrl == 0x8005b000) == (writes >= 5 && writes < 6));
+        unsigned phys = blocks[i].address + offset;
+        addresses[phys_reads++] = phys;
+        switch (phys) {
+        case 0x2070401c: return case_id == 6 ? 0 : 0x5dc00000;
+        case 0x20704184: return S31_RF_PWC_ON;
+        case 0x207041cc:
+        case 0x207041d0: return U32_MAX;
+        case 0x20704208: return 0xc0000000;
+        case 0x2010f018: return case_id == 3 ? 0 : 4;
+        case 0x2010f800: return BIT(25); /* BUSY is compatible with LOCK_UNKNOWN. */
+        default: return 0;
+        }
+    }
+    assert(false);
+    return 0;
+}
+
+static void writel(u32 value, void *addr)
+{
+    assert(writes < ARRAY_SIZE(stores));
+    stores[writes++] = value;
+    *(u32 *)addr = value;
+}
+
+static void dev_info(void *dev, const char *fmt, ...)
+{
+    (void)dev;
+    if (strstr(fmt, "S31_RX_PHY_SNAPSHOT")) {
+        char line[512];
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(line, sizeof(line), fmt, args);
+        va_end(args);
+        assert(hw_ctrl == 0x0005b000 && fe_state == S31_MAC_RX_FE_FORCED_OFF);
+        assert(strstr(line, "lock=LOCK_UNKNOWN"));
+        logs++;
+    }
+}
+
+struct runtime {
+    struct { struct { struct { unsigned long long generation; } live; } lease; } session;
+};
+struct backend { void *pmu, *ana, *rx_agc; };
+struct s31_prepared_bench {
+    struct backend *b;
+    struct runtime *runtime;
+    void *sys, *lp, *dev;
+    bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_sniffer, worker_mac_on_rx_release;
+    unsigned mac_clock_attempted;
+    struct { unsigned commands; } rx_pbus;
+};
+struct s31_mac_on_rx {
+    void *regs[3];
+    u32 *expected, gate, agc;
+    int reload_state;
+    bool agc_tracked;
+};
+struct s31_mac_reload {
+    int enable_attempted, enable_verified, enable_checkpoints, tx_checkpoints, tx_pairs;
+    u32 tx_before[11];
+};
+struct s31_rc_trial {
+    struct s31_prepared_bench *p;
+    struct s31_mac_on_rx *joint;
+    struct s31_mac_reload *rx_window;
+    ktime_t deadline;
+    u64 reserve;
+};
+""".replace("typedef int64_t ktime_t;", "typedef int64_t ktime_t;\ntypedef uint64_t u64;")
+
+stubs = r"""
+static bool s31_worker_bias_time_check(struct s31_prepared_bench *p, u64 reserve, bool report)
+{
+    (void)p; (void)reserve; (void)report;
+    return snapshot_guard;
+}
+static bool s31_worker_rc_check(struct s31_rc_trial *rc) { return rc->joint != NULL; }
+static bool s31_worker_mac_rx_window_inventory(const struct s31_rc_trial *rc)
+{
+    return rc->rx_window != NULL;
+}
+static bool s31_worker_mac_rx_window_active(struct s31_rc_trial *rc, u32 fe)
+{
+    assert(fe == fe_state && rc->joint->expected[S31_MAC_RELOAD_CTRL] == hw_ctrl);
+    return !(case_id == 5 && hw_ctrl & BIT(31) && hold_start);
+}
+static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *rc)
+{
+    return s31_worker_rc_check((struct s31_rc_trial *)rc);
+}
+static bool s31_worker_mac_reload_desc(const u8 *cpu, dma_addr_t dma, struct s31_rc_trial *rc)
+{
+    (void)dma; (void)rc;
+    if (hold_start)
+        first_dma_check_after_hold = true;
+    return *cpu == 0;
+}
+static bool s31_worker_mac_rx_window_observe(struct s31_rc_trial *rc, const char *phase)
+{
+    return rc && phase;
+}
+static void s31_worker_mac_rx_window_sample(struct s31_mac_rx_window_sample *s, const u8 *cpu)
+{
+    s->desc[0] = *cpu;
+}
+static bool s31_worker_mac_rx_window_geometry(const struct s31_mac_rx_window *w)
+{
+    return w->after[0].desc[0] == w->after[1].desc[0];
+}
+static unsigned s31_worker_mac_rx_window_report(struct s31_rc_trial *rc,
+                                               const struct s31_mac_rx_window *w,
+                                               unsigned *changed)
+{
+    assert(rc && w->after[0].desc[0] == dma_data[0]);
+    *changed = w->after[0].desc[0] != w->before.desc[0];
+    return 0;
+}
+static int s31_worker_mac_rx_sniffer(struct s31_rc_trial *rc, u32 *expected,
+                                   const u8 *cpu, dma_addr_t dma, u32 baseline, bool install)
+{
+    const u32 vals[] = { baseline, 0x3e7c0, 0x3e6c0, 0x3e440 };
+    assert(rc && cpu && dma && !(hw_ctrl & BIT(31)));
+    for (unsigned i = 0; i < 3; i++)
+        writel(vals[install ? i+1 : 2-i], &policy);
+    expected[S31_MAC_RX_POLICY] = policy;
+    return 0;
+}
+static int s31_worker_mac_rx_release(struct s31_rc_trial *rc, bool release)
+{
+    assert(rc && !(hw_ctrl & BIT(31)));
+    writel(release ? S31_MAC_RX_FE_RELEASED : S31_MAC_RX_FE_FORCED_OFF, &fe_state);
+    return 0;
+}
+static int s31_worker_rx_pbus_enter(struct s31_rc_trial *rc) { return !rc; }
+static int s31_worker_rx_pbus_exit(struct s31_rc_trial *rc) { return !rc; }
+static int s31_worker_rx_clock(struct s31_rc_trial *rc, bool on) { return !rc && on; }
+static const u32 s31_rx_pbus_on[] = {1}, s31_rx_pbus_off[] = {0};
+static int s31_worker_rx_pbus_sequence(struct s31_rc_trial *rc, const u32 *words, size_t count)
+{
+    assert(words && count == 1);
+    rc->p->rx_pbus.commands += count;
+    return 0;
+}
+static int s31_worker_rx_agc_store(struct s31_rc_trial *rc, void *reg, u32 old, u32 new)
+{
+    return !rc && !reg && old != new;
+}
+static int s31_worker_rx_agc_pulse(struct s31_rc_trial *rc, u32 saved, unsigned *pulses)
+{
+    assert(rc && saved);
+    *pulses = 2;
+    return 0;
+}
+static void usleep_range(unsigned low, unsigned high)
+{
+    assert(low == 200000 && high == 201000 && hw_ctrl == 0x8005b000);
+    hold_start = now;
+    now += low * 1000LL;
+    dma_data[0] = case_id == 2;
+    snapshot_guard = case_id != 4;
+}
+"""
+
+main = r"""
+int main(void)
+{
+    u32 baseline[16];
+    unsigned baseline_count = 0;
+    for (case_id = 0; case_id <= 7; case_id++) {
+        u32 expected[] = {0x0005b000, 42, 0x0001e7c0};
+        struct s31_mac_rx_window w = {};
+        struct runtime r = {.session.lease.live.generation = 1};
+        struct backend b = {pmu, case_id == 7 ? NULL : ana, agc};
+        struct s31_prepared_bench p = {
+            .b = &b, .runtime = &r, .sys = sys, .lp = lp,
+            .worker_mac_on_rx_phy_snapshot = case_id != 0,
+            .worker_mac_on_rx_sniffer = true, .worker_mac_on_rx_release = true,
+        };
+        struct s31_mac_on_rx j = {
+            .regs = {&hw_ctrl}, .expected = expected, .gate = 0xc3c4bef5,
+            .agc = 0x32404ffe, .reload_state = 1, .agc_tracked = true,
+        };
+        struct s31_mac_reload reload = {
+            .enable_attempted = 2, .enable_verified = 2, .enable_checkpoints = 3,
+            .tx_checkpoints = 3, .tx_pairs = 33,
+        };
+        struct s31_rc_trial rc = {.p = &p, .joint = &j, .deadline = 5000000000};
+        hw_ctrl = expected[0];
+        policy = expected[2];
+        fe_state = S31_MAC_RX_FE_FORCED_OFF;
+        now = 100;
+        hold_start = phys_reads = writes = logs = 0;
+        dma_data[0] = 0;
+        snapshot_guard = true;
+        first_dma_check_after_hold = false;
+
+        int ret = s31_worker_mac_rx_window_trial(&rc, &reload, &w, expected, dma_data, 1, 42);
+        assert(!first_dma_check_after_hold);
+        if (case_id == 5) {
+            assert(ret == -EIO && phys_reads == 34 && !logs);
+            assert(writes == 5 && hw_ctrl & BIT(31));
+            continue;
+        }
+        assert(!ret && !rc.rx_window && rc.deadline == 5000000000);
+        assert(hw_ctrl == 0x0005b000 && policy == 0x0001e7c0);
+        if (!case_id) {
+            assert(!phys_reads && !logs);
+            baseline_count = writes;
+            memcpy(baseline, stores, writes * sizeof(*stores));
+            continue;
+        }
+        assert(writes == baseline_count && !memcmp(baseline, stores, writes * sizeof(*stores)));
+        assert(logs == 3 && w.phy[0].timestamp < w.phy[1].timestamp);
+        assert(w.phy[2].timestamp - w.phy[1].timestamp >= 200000000);
+        unsigned count = case_id == 3 || case_id == 7 ? 12 : case_id == 6 ? 7 : 17;
+        const char *reason = case_id == 3 ? "ana-gate" :
+                             case_id == 6 ? "power" : case_id == 7 ? "unmapped" : "ok";
+        for (unsigned i = 0; i < 3; i++) {
+            const struct s31_rx_phy_snapshot *s = &w.phy[i];
+            if (case_id == 4 && i == 2) {
+                assert(!s->valid && !strcmp(s->reason, "guard"));
+                break;
+            }
+            assert(s->valid == (1u << count) - 1 && !strcmp(s->reason, reason));
+            assert(!memcmp(addresses + i * count, expected_addresses, count * sizeof(unsigned)));
+        }
+        assert(phys_reads == (case_id == 4 ? 2 : 3) * count);
+    }
+    puts("D68_EXTRACTED_WINDOW_PASS");
+}
+"""
+
+with tempfile.TemporaryDirectory(prefix="s31-d68-") as tmp:
+    path = Path(tmp)
+    (path / "test.c").write_text(
+        model + "struct s31_mac_rx_window_sample { u8 desc[4]; };\n"
+        + section("enum s31_rx_phy_phase {", "static bool s31_worker_mac_rx_window_inventory")
+        + stubs + section("static void s31_rx_phy_read(", "/*\n * D66 changes")
+        + section("static noinline int s31_worker_mac_rx_window_trial(", "static int s31_worker_mac_clock_trial(")
+        + main
+    )
+    for flags in (["-O2"], ["-O2", "-g", "-fsanitize=address,undefined",
+                              "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-no-pie"]):
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", *flags,
+                        str(path / "test.c"), "-o", str(path / "test")], check=True)
+        subprocess.run([str(path / "test")], check=True)

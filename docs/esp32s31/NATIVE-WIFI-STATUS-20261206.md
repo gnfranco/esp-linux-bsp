@@ -1,0 +1,55 @@
+# Native S31 Wi-Fi execution checkpoint — 2026-12-06
+
+Supersedes obsolete Orion bench instructions in the 2026-12-01 handoff.
+Linvora-dev builds, W510 runs physical bench via RDC, Orion retired.
+Do not open upstream PR until the native Wi-Fi solution is consolidated.
+Keep incremental physically qualified changes in the experimental branches
+and preserve raw evidence privately, with hashes and summaries in BSP.
+
+## Current baseline
+
+- Linux: gnfranco/linux, experiment/s31-native-wifi-irq-broker,
+  D68 kernel a590439de8f98ef2b1bdb1f4ecec67290112f423
+- BSP: gnfranco/esp-linux-bsp, experiment/s31-native-wifi-task-lifecycle,
+  D68 physical doc at experiments/s31-native-radio/wifi-runtime-worker-mac-rx-phy-snapshot.md
+- D66 FE release and D67 sniffer policy qualified; D68 adds 17-word
+  read-only snapshots in three phases. All 51 reads valid/identical.
+  D68 no native frame, despite 3006 external channel-7 (2442 MHz) beacons.
+- No documented S31 RFPLL lock bit: CP DONE, frequency-cal DONE, controller
+  BUSY and digital PLL power are not LO lock. Record LOCK_UNKNOWN.
+- Original 16 MiB digest verified after rollback and original runtime
+  restored; UART free. W510 physical logs under
+  ~/source/esp32s31-bench/qualification-20261204/d68.
+- Linvora research root ~/deps/s31-research/wifi-first-20261127,
+  D68 artifacts runtime-worker-phy-snapshot-68; audit d68-audit.
+  Evidence archive SHA256 08d85bd6ed6b82106fab1c8751488b2e066f9776f80c10c382f736e119cbe8aa,
+  24 manifest files verified on Linvora.
+- Kernel worktree ~/projects/linux-s31; BSP ~/worktrees/s31-wifi-task-lifecycle;
+  build O=wifi-reserve-kbuild-01 under research root, use RV32 XIP compiler
+  from ~/toolchains/s31-linux-kernel-gcc-14.1.1 and -j3.
+- Do not interpret D68 physical PASS as reception. Guards and rollback pass.
+
+## Next experiment: D68-C
+
+A standalone, separately flashed ESP-IDF reference must prove actual
+passive channel-7 beacon reception and capture the identical v1 vector.
+No association, active scan, deliberate TX, probe request, or radio forcing.
+Official calibration itself may emit RF. Record exact SDK/PHY version,
+chip revision, XTAL, channel, firmware SHA and flash rollback. Restore
+original flash with full digest and runtime verification. Keep W510
+independent reference monitor, no kernel capture drops.
+
+Cached prior IDF oracle (commit 08e0d30a) is calibration-only, not a
+receiver proof. It used LPCON clock 0x7 vs Linux 0x4 (Wi-Fi power
+and coexistence clock bits absent on Linux). PMU clock and power words
+also differ; RX DAC intentionally off. Compare causally identical
+operating phases, not calibration vs RX; do not write speculative
+PLL or clock bits. Audit source and native D68 read-only vectors first.
+If the IDF receives and vector diverges, isolate the first meaningful
+difference; if equal, investigate opaque PHY/BB/AGC or BB→DMA separately.
+
+No complete ESP-IDF installation was found on Linvora-dev or W510.
+Partial S31 SDK headers/libs and prior oracle ELF are in
+~/deps/archives/esp32s31/orion-20261202/bancada-s31.tar.gz. Use pinned
+official sources and budget disk carefully; avoid unnecessary full
+checkout on limited Linvora or heavy builds on W510.
