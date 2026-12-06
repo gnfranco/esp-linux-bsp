@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(d68_c_reference)
+if(NOT IDF_TARGET STREQUAL "esp32s31")
+    message(FATAL_ERROR "D68-C uses ESP32-S31 registers and RX metadata")
+endif()

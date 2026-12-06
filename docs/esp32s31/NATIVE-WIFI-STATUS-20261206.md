@@ -1,5 +1,31 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D68-C completed on silicon — 2026-12-06
+
+The D68-C reference now demonstrably receives on the same S31: one
+validated beacon in a 200 ms channel-7 window, 51/51 valid read-only
+words, LOCK_UNKNOWN, 1491 independent reference beacons with zero drops,
+original 16 MiB flash digest/runtime restored and UART free, FINAL_STATUS=0.
+This is **ESP-IDF reference reception, not a Linux native beacon**.
+
+See [D68-C report and D69 design](../../experiments/s31-native-radio/wifi-idf-rx-reference-d68c.md)
+and [source/validator](../../experiments/s31-native-radio/d68-c/README.md).
+The pinned IDF 08e0d30a SDK and bare-metal compiler now exist at
+Linvora-dev ~/d68-c-sdk; source and evidence under the research d68-c
+directory. All three evidence manifests have 24 verified files each.
+The historical D68 baseline and original D68-C plan below remain context,
+not instructions to repeat D68-C.
+
+**Next: D69 isolated COEX clock trial.** The receiving IDF LPCON
+CLK_CONF 0x7 vs Linux 0x4 is now an operational differential. Official
+S31 WIFI_CLOCK_DEPS explicitly includes COEXIST, mapped to LPCON bit 1.
+Investigate lifecycle placement and toggle bit 1 alone (0x4 -> 0x6 -> 0x4)
+under D68 owner/lease/deadline guards with default-off profile, software
+models, sanitizer/build QA and physical rollback. Preserve WIFIPWR bit 0
+for a separate experiment, do not change digital PMU/MPLL or analog/PLL
+state speculatively. The kernel branch is still D68 a590439d. No upstream
+PR until native solution is consolidated.
+
 Supersedes obsolete Orion bench instructions in the 2026-12-01 handoff.
 Linvora-dev builds, W510 runs physical bench via RDC, Orion retired.
 Do not open upstream PR until the native Wi-Fi solution is consolidated.
