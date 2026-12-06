@@ -1,5 +1,39 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D69 completed on silicon — 2026-12-06
+
+Kernel 5977fbce4d08c91f921161f0135dbe39b58f31ee:
+guarded default-off COEX clock trial. D69 qualified physically:
+COEX bit 1 alone at 0x2010f018, 0x4 -> 0x6 -> 0x4 with the inverse
+after verified MAC RX disable; PRE/POST_RX/POST_WINDOW 0x4/0x6/0x6.
+51/51 valid readings, PRE identical to D68, only COEX bit changed
+in both active vectors, LOCK_UNKNOWN. 200000 us requested, 259282 us
+elapsed. 2,992 external channel-7 beacons without capture drops.
+**No native frame evidence** (zero descriptor control and buffer
+changes); S31_COEX_CLOCK_PHYSICAL_PASS is clock/rollback, not RX success.
+RESTORE_FULL_16MIB_DIGEST_PASS, RESTORED_RUNTIME_PASS, UART_FREE and
+FINAL_STATUS=0. All 24 private evidence manifest files reverified on
+Linvora. Archive SHA-256 b2c6e668f171dc9e93eb4f6cb00b812a6ab1ed50dc235abc65b3ff643c3ba581.
+See [D69 report](../../experiments/s31-native-radio/wifi-runtime-worker-mac-rx-coex-clock.md).
+Artifacts: Linvora runtime-worker-coex-69, audit d69-audit, W510 d69.
+Full 116 model PASS markers, optimized/sanitized D68/D69 extraction,
+parser QA, strict checkpatch and RV32 XIP build passed.
+
+**Next D70:** WIFIPWR clock bit 0 as a separate discriminant with COEX
+off, not a simultaneous 0x7 replay. Exact pinned SDK Wi-Fi LP source
+selection and divider are configured before WIFIPWR enable. First
+establish whether 0x2010f00c (WIFI_LP_CLK_CONF, selector/divider) is
+qualified under native and receiving IDF conditions; reuse measured
+evidence where possible, otherwise collect this narrowly scoped
+read-only differential before a gate trial. Only with a qualified
+source route test 0x4 -> 0x5 -> 0x4. If the route differs, separate
+the source route and gate hypotheses. Do not copy entire IDF words,
+touch RFPLL/analog or add TX. D69 does not rule out earlier COEX
+lifecycle effects or joint dependencies. No upstream PR.
+
+The D68-C/D68 sections below are historical reference, not current
+instructions to rerun those completed experiments.
+
 ## Update: D68-C completed on silicon — 2026-12-06
 
 The D68-C reference now demonstrably receives on the same S31: one
@@ -16,7 +50,7 @@ directory. All three evidence manifests have 24 verified files each.
 The historical D68 baseline and original D68-C plan below remain context,
 not instructions to repeat D68-C.
 
-**Next: D69 isolated COEX clock trial.** The receiving IDF LPCON
+**Historical D69 design (completed above).** The receiving IDF LPCON
 CLK_CONF 0x7 vs Linux 0x4 is now an operational differential. Official
 S31 WIFI_CLOCK_DEPS explicitly includes COEXIST, mapped to LPCON bit 1.
 Investigate lifecycle placement and toggle bit 1 alone (0x4 -> 0x6 -> 0x4)
@@ -55,7 +89,7 @@ and preserve raw evidence privately, with hashes and summaries in BSP.
   from ~/toolchains/s31-linux-kernel-gcc-14.1.1 and -j3.
 - Do not interpret D68 physical PASS as reception. Guards and rollback pass.
 
-## Next experiment: D68-C
+## Historical D68-C plan (completed above)
 
 A standalone, separately flashed ESP-IDF reference must prove actual
 passive channel-7 beacon reception and capture the identical v1 vector.

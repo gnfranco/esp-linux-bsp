@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the extracted D68 capture, report and D67 window control flow."""
+"""Exercise the extracted D67–D69 RX window and LPCON changes."""
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +32,9 @@ typedef unsigned dma_addr_t;
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define BIT(x) (1u << (x))
 #define GENMASK(h,l) ((UINT32_MAX >> (31-(h))) & (UINT32_MAX << (l)))
+#define S31_LPCON_CLK_CONF 0x18
+#define S31_LPCON_CLK_BASE BIT(2)
+#define S31_LPCON_CLK_COEX BIT(1)
 #define S31_RF_PWC 0x184
 #define S31_RF_PWC_ON 0xffff0000u
 #define S31_PMU_CLK_STATE0 0x1c8
@@ -55,7 +58,17 @@ typedef unsigned dma_addr_t;
 #define ktime_add_us(a,b) ((a)+(b)*1000LL)
 #define ktime_us_delta(a,b) (((a)-(b))/1000)
 static ktime_t now, hold_start;
+enum {
+    COEX_OK = 8, COEX_NO_SNAPSHOT, COEX_NO_SNIFFER, COEX_NO_RELEASE,
+    COEX_BAD_PRE, COEX_PRE_DRIFT, COEX_SET_DROP, COEX_SET_READBACK,
+    COEX_RESTORE_DROP, COEX_EXPIRED_BEFORE, COEX_EXPIRED_ACTIVE,
+    COEX_OWNER_LOST, COEX_DISABLE_DROP, COEX_POST_INVALID,
+    COEX_FOREIGN_BIT, COEX_POWER_LOST, COEX_LATE_REFUSAL, COEX_END
+};
 static unsigned phys_reads, writes, logs, fe_state, case_id;
+static u32 lp_clock;
+static unsigned coex_writes, fail_stop, verified, lpc_reads_after_set;
+static bool owner_live, power_live;
 static u32 hw_ctrl, policy, stores[16];
 static unsigned addresses[51];
 static unsigned char pmu[0x400], sys[0x34], lp[0x5c], ana[0x40];
@@ -71,6 +84,15 @@ static ktime_t ktime_get(void) { return ++now; }
 static u32 readl(void *addr)
 {
     uintptr_t a = (uintptr_t)addr;
+    if (addr == &hw_ctrl)
+        return hw_ctrl;
+    if (case_id >= COEX_OK && addr == lp + S31_LPCON_CLK_CONF) {
+        assert(owner_live && power_live);
+        if (case_id == COEX_SET_READBACK && coex_writes == 1 &&
+            ++lpc_reads_after_set == 2)
+            return 4;
+        return lp_clock;
+    }
     const struct { unsigned char *ptr; size_t len; unsigned address; } blocks[] = {
         {pmu, sizeof(pmu), 0x20704000}, {sys, sizeof(sys), 0x20109c00},
         {lp, sizeof(lp), 0x2010f000}, {ana, sizeof(ana), 0x2010f800},
@@ -81,7 +103,8 @@ static u32 readl(void *addr)
         if (offset >= blocks[i].len)
             continue;
         assert(phys_reads < ARRAY_SIZE(addresses));
-        assert((hw_ctrl == 0x8005b000) == (writes >= 5 && writes < 6));
+        if (case_id < COEX_OK)
+            assert((hw_ctrl == 0x8005b000) == (writes >= 5 && writes < 6));
         unsigned phys = blocks[i].address + offset;
         addresses[phys_reads++] = phys;
         switch (phys) {
@@ -91,7 +114,8 @@ static u32 readl(void *addr)
         case 0x207041d0: return U32_MAX;
         case 0x20704208: return 0xc0000000;
         case 0x2010f018: return case_id == 3 ? 0 : 4;
-        case 0x2010f800: return BIT(25); /* BUSY is compatible with LOCK_UNKNOWN. */
+        case 0x2010f800:
+            return case_id == COEX_POST_INVALID && hold_start ? U32_MAX : BIT(25); /* BUSY is compatible with LOCK_UNKNOWN. */
         default: return 0;
         }
     }
@@ -101,6 +125,25 @@ static u32 readl(void *addr)
 
 static void writel(u32 value, void *addr)
 {
+    if (addr == lp + S31_LPCON_CLK_CONF) {
+        assert(owner_live && power_live && hw_ctrl == 0x0005b000);
+        assert(value == (coex_writes ? 4u : 6u));
+        coex_writes++;
+        if (case_id == COEX_SET_DROP || (case_id == COEX_RESTORE_DROP && coex_writes == 2))
+            return;
+        lp_clock = value;
+        if (case_id == COEX_FOREIGN_BIT)
+            lp_clock |= BIT(0); /* Simulated external drift. */
+        if (case_id == COEX_OWNER_LOST)
+            owner_live = false;
+        if (case_id == COEX_POWER_LOST)
+            power_live = false;
+        return;
+    }
+    if (case_id >= COEX_OK && addr == &hw_ctrl && value == 0x8005b000)
+        assert(lp_clock == 6);
+    if (case_id == COEX_DISABLE_DROP && addr == &hw_ctrl && value == 0x0005b000)
+        return;
     assert(writes < ARRAY_SIZE(stores));
     stores[writes++] = value;
     *(u32 *)addr = value;
@@ -109,13 +152,26 @@ static void writel(u32 value, void *addr)
 static void dev_info(void *dev, const char *fmt, ...)
 {
     (void)dev;
+    if (strstr(fmt, "S31_MAC_RX_COEX")) {
+        char line[256];
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(line, sizeof(line), fmt, args);
+        va_end(args);
+        fail_stop += strstr(line, "outcome=fail-stop") != NULL;
+        verified += strstr(line, "outcome=verified") != NULL;
+        if (case_id == COEX_LATE_REFUSAL && strstr(line, "edge=set"))
+            now += 3900000000LL;
+    }
     if (strstr(fmt, "S31_RX_PHY_SNAPSHOT")) {
         char line[512];
         va_list args;
         va_start(args, fmt);
         vsnprintf(line, sizeof(line), fmt, args);
         va_end(args);
-        assert(hw_ctrl == 0x0005b000 && fe_state == S31_MAC_RX_FE_FORCED_OFF);
+        assert(hw_ctrl == 0x0005b000);
+        if (case_id < COEX_OK)
+            assert(fe_state == S31_MAC_RX_FE_FORCED_OFF);
         assert(strstr(line, "lock=LOCK_UNKNOWN"));
         logs++;
     }
@@ -130,6 +186,7 @@ struct s31_prepared_bench {
     struct runtime *runtime;
     void *sys, *lp, *dev;
     bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_sniffer, worker_mac_on_rx_release;
+    bool worker_mac_on_rx_coex, mac_rx_coex_on;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
 };
@@ -147,6 +204,7 @@ struct s31_rc_trial {
     struct s31_prepared_bench *p;
     struct s31_mac_on_rx *joint;
     struct s31_mac_reload *rx_window;
+    const u32 *clocks;
     ktime_t deadline;
     u64 reserve;
 };
@@ -165,12 +223,33 @@ static bool s31_worker_mac_rx_window_inventory(const struct s31_rc_trial *rc)
 }
 static bool s31_worker_mac_rx_window_active(struct s31_rc_trial *rc, u32 fe)
 {
-    assert(fe == fe_state && rc->joint->expected[S31_MAC_RELOAD_CTRL] == hw_ctrl);
+    assert(fe == fe_state);
+    if (case_id >= COEX_OK)
+        return owner_live && power_live && now < rc->deadline &&
+               lp_clock == (rc->p->mac_rx_coex_on ? 6u : 4u) &&
+               rc->joint->expected[S31_MAC_RELOAD_CTRL] == hw_ctrl;
+    assert(rc->joint->expected[S31_MAC_RELOAD_CTRL] == hw_ctrl);
     return !(case_id == 5 && hw_ctrl & BIT(31) && hold_start);
 }
 static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *rc)
 {
-    return s31_worker_rc_check((struct s31_rc_trial *)rc);
+    return owner_live && now < rc->deadline && rc->joint;
+}
+static bool s31_worker_rf_pwr_match(struct s31_prepared_bench *p, const u32 *clocks, u32 power)
+{
+    assert(p && power == S31_RF_PWC_ON);
+    (void)clocks;
+    return power_live;
+}
+static bool s31_worker_mac_reload_pair(const struct s31_rc_trial *rc, void *reg, u32 addr,
+                                      u32 *word, bool log, const char *stage)
+{
+    assert(owner_live && power_live && !addr && !log && !stage);
+    bool valid = s31_worker_mac_on_rx_live(rc) && (*word = readl(reg)) == readl(reg) &&
+                 s31_worker_mac_on_rx_live(rc);
+    if (case_id == COEX_PRE_DRIFT)
+        lp_clock = 6;
+    return valid;
 }
 static bool s31_worker_mac_reload_desc(const u8 *cpu, dma_addr_t dma, struct s31_rc_trial *rc)
 {
@@ -207,6 +286,8 @@ static int s31_worker_mac_rx_sniffer(struct s31_rc_trial *rc, u32 *expected,
     for (unsigned i = 0; i < 3; i++)
         writel(vals[install ? i+1 : 2-i], &policy);
     expected[S31_MAC_RX_POLICY] = policy;
+    if (install && case_id == COEX_EXPIRED_BEFORE)
+        now += 3900000000LL;
     return 0;
 }
 static int s31_worker_mac_rx_release(struct s31_rc_trial *rc, bool release)
@@ -242,6 +323,8 @@ static void usleep_range(unsigned low, unsigned high)
     now += low * 1000LL;
     dma_data[0] = case_id == 2;
     snapshot_guard = case_id != 4;
+    if (case_id == COEX_EXPIRED_ACTIVE)
+        now += 4000000000LL;
 }
 """
 
@@ -250,15 +333,17 @@ int main(void)
 {
     u32 baseline[16];
     unsigned baseline_count = 0;
-    for (case_id = 0; case_id <= 7; case_id++) {
+    for (case_id = 0; case_id < COEX_END; case_id++) {
         u32 expected[] = {0x0005b000, 42, 0x0001e7c0};
         struct s31_mac_rx_window w = {};
         struct runtime r = {.session.lease.live.generation = 1};
         struct backend b = {pmu, case_id == 7 ? NULL : ana, agc};
         struct s31_prepared_bench p = {
             .b = &b, .runtime = &r, .sys = sys, .lp = lp,
-            .worker_mac_on_rx_phy_snapshot = case_id != 0,
-            .worker_mac_on_rx_sniffer = true, .worker_mac_on_rx_release = true,
+            .worker_mac_on_rx_phy_snapshot = case_id != 0 && case_id != COEX_NO_SNAPSHOT,
+            .worker_mac_on_rx_sniffer = case_id != COEX_NO_SNIFFER,
+            .worker_mac_on_rx_release = case_id != COEX_NO_RELEASE,
+            .worker_mac_on_rx_coex = case_id >= COEX_OK,
         };
         struct s31_mac_on_rx j = {
             .regs = {&hw_ctrl}, .expected = expected, .gate = 0xc3c4bef5,
@@ -273,6 +358,9 @@ int main(void)
         policy = expected[2];
         fe_state = S31_MAC_RX_FE_FORCED_OFF;
         now = 100;
+        lp_clock = case_id == COEX_BAD_PRE ? 0 : 4;
+        owner_live = power_live = true;
+        coex_writes = fail_stop = verified = lpc_reads_after_set = 0;
         hold_start = phys_reads = writes = logs = 0;
         dma_data[0] = 0;
         snapshot_guard = true;
@@ -280,6 +368,35 @@ int main(void)
 
         int ret = s31_worker_mac_rx_window_trial(&rc, &reload, &w, expected, dma_data, 1, 42);
         assert(!first_dma_check_after_hold);
+        if (case_id >= COEX_OK) {
+            assert(!rc.rx_window && rc.deadline == 5000000000);
+            assert(ret == (case_id == COEX_OK ? 0 : -EIO));
+            assert(verified == (case_id == COEX_OK));
+            assert(fail_stop == (case_id == COEX_RESTORE_DROP ||
+                                 case_id == COEX_EXPIRED_ACTIVE ||
+                                 case_id == COEX_OWNER_LOST ||
+                                 case_id == COEX_DISABLE_DROP ||
+                                 case_id == COEX_FOREIGN_BIT ||
+                                 case_id == COEX_POWER_LOST));
+            unsigned count = case_id == COEX_OK || case_id == COEX_SET_READBACK ||
+                             case_id == COEX_RESTORE_DROP || case_id == COEX_POST_INVALID ||
+                             case_id == COEX_LATE_REFUSAL ? 2 :
+                             case_id == COEX_SET_DROP || fail_stop ? 1 : 0;
+            assert(coex_writes == count);
+            unsigned endpoint = case_id == COEX_BAD_PRE ? 0 :
+                                case_id == COEX_PRE_DRIFT ? 6 :
+                                case_id == COEX_FOREIGN_BIT ? 7 : fail_stop ? 6 : 4;
+            assert(lp_clock == endpoint);
+            if (case_id == COEX_OK || case_id == COEX_POST_INVALID) {
+                assert(hw_ctrl == 0x0005b000 && policy == 0x0001e7c0 && !p.mac_rx_coex_on);
+                assert(w.phy[0].words[10] == 4 && w.phy[1].words[10] == 6 &&
+                       w.phy[2].words[10] == 6);
+            }
+            if (case_id == COEX_DISABLE_DROP || case_id == COEX_EXPIRED_ACTIVE)
+                assert(hw_ctrl == 0x8005b000 && !logs);
+            continue;
+        }
+        assert(!coex_writes && !verified && !fail_stop);
         if (case_id == 5) {
             assert(ret == -EIO && phys_reads == 34 && !logs);
             assert(writes == 5 && hw_ctrl & BIT(31));
@@ -310,7 +427,7 @@ int main(void)
         }
         assert(phys_reads == (case_id == 4 ? 2 : 3) * count);
     }
-    puts("D68_EXTRACTED_WINDOW_PASS");
+    puts("D68_D69_EXTRACTED_WINDOW_PASS");
 }
 """
 

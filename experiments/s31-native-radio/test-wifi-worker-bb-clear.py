@@ -13,7 +13,7 @@ snapshot_ms=runtime[runtime.index("#define S31_RUNTIME_DWELL_MS"):runtime.index(
 uapi=(root/"include/uapi/linux/esp32s31-phy-worker.h").read_text()
 fn=source[source.index("static const u32 s31_fe_states[]"):source.index("static int s31_runtime_clock_arm(")]+source[source.index("static long s31_worker_ioctl("):source.index("static const struct file_operations s31_worker_fops")]
 mac_clock_defs=source[source.index("#define S31_MAC_RX_CLK1"):source.index("struct s31_prepared_bench {")]
-prepared_clk1=source[source.index("static u32 s31_prepared_clk1("):source.index("/* Observations only.")]
+prepared_clk1=source[source.index("#define S31_LPCON_CLK_CONF"):source.index("/* Observations only.")]
 ana_defs=source[source.index("#define S31_ANA_DATE"):source.index("static bool s31_ana_idle(")]
 ana_enum=source[source.rindex("enum s31_ana_observed {",0,source.index("S31_ANA_OBS_DATE,")):source.index("static bool s31_prepared_ana_samples_match(")]
 ana_sample=source[source.index("static bool s31_prepared_ana_samples_match("):source.index("/*\n * The control windows")]
@@ -1075,6 +1075,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_window;
     bool worker_mac_on_rx_release;
     bool worker_mac_on_rx_sniffer;
+    bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_phy_snapshot;
     bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
@@ -4682,7 +4683,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[70]; };
+struct device_node { const char *flags[71]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -4993,6 +4994,20 @@ static void test_bias_profiles(void)
     }
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(p.worker_mac_on_rx_phy_snapshot && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    assert(!p.worker_mac_on_rx_coex);
+    np.flags[70]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
+    for (unsigned i=0;i<70;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_coex && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    np.flags[70]=NULL;
     np.flags[69]=NULL;
     np.flags[68]=NULL;
     np.flags[67]=NULL;
