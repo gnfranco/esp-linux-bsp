@@ -53,12 +53,18 @@ def route_words(routes, snapshots, identity):
 
 
 def validate_native(log, base):
+    return _validate_native(log, base, expected_gates=(4, 4, 4))
+
+
+def _validate_native(log, base, *, expected_gates):
     if "S31_MAC_RX_COEX" in log:
         raise RuntimeError("D70-A forbids D69 COEX evidence")
     summary = validate_d68(log, base)
     snapshots = records(log, TAG, RECORD)
-    if any(int(row[4].split("/")[10], 16) != 4 for _, row in snapshots):
-        raise RuntimeError("D70-A LPCON gate word must remain 0x4")
+    if tuple(int(row[4].split("/")[10], 16) for _, row in snapshots) != expected_gates:
+        if expected_gates == (4, 4, 4):
+            raise RuntimeError("D70-A LPCON gate word must remain 0x4")
+        raise RuntimeError("Unexpected native LPCON gate endpoints")
     words = route_words(records(log, NATIVE_TAG, NATIVE), snapshots,
                         lambda row: row.group(1, 2, 3))
     return words, re.search(r" evidence=(no-frame-evidence|raw-candidate) ", summary)[1]
@@ -68,8 +74,8 @@ def validate_root(log, base):
     return _validate_root(log, base, expected_routes=(0, 0, 0))
 
 
-def _validate_root(log, base, *, expected_routes):
-    routes, _ = validate_native(log, base)
+def _validate_root(log, base, *, expected_routes, expected_gates=(4, 4, 4)):
+    routes, _ = _validate_native(log, base, expected_gates=expected_gates)
     if routes != expected_routes:
         raise RuntimeError("Unexpected native route endpoints")
     roots = records(log, ROOT_TAG, ROOT)

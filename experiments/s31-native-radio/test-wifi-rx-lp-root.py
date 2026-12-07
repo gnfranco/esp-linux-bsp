@@ -12,7 +12,7 @@ definitions = source[source.index("#define S31_LP_AON_ROOT_CLK_CONF"):
 collector = source[source.index("static void s31_rx_lp_root_capture("):
                    source.index("/* The exact D70-B native policy")]
 dispatch = source[source.index("\tif (p->worker_mac_on_rx_lp_root)"):
-                  source.index("\n\ts31_rx_timg_capture(rc, sample, fe, route);")]
+                  source.index("\n\ts31_rx_timg_capture(rc, sample, fe, route, gate);")]
 prefix = r"""
 #include <assert.h>
 #include <stdbool.h>

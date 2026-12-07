@@ -7,8 +7,6 @@ import sys
 import tempfile
 
 source = (Path(sys.argv[1]) / "drivers/soc/esp32s31-wifi-irq.c").read_text()
-opt_in = next(line for line in source.splitlines()
-              if line.startswith("#define S31_RUNTIME_D70B2_XTAL_DIAG_DT "))
 helpers = source[source.index("static noinline void s31_worker_xtal_inverse_refused("):
                  source.index("static int s31_worker_rc_master_command(")]
 prefix = r"""
@@ -39,6 +37,7 @@ struct s31_prepared_bench {
     struct s31_icg_bench *b;
     struct device *dev;
     struct runtime *runtime;
+    bool worker_d70b2_xtal_diag;
 };
 struct s31_rc_trial {
     struct s31_prepared_bench *p;
@@ -51,7 +50,6 @@ static char calls[20], message[512];
 static unsigned guards, reads, length, refuse, mismatch;
 static u32 hardware;
 static ktime_t now;
-static bool opt_in;
 
 static void record(char event)
 {
@@ -77,13 +75,6 @@ static void writel(u32 value, void *addr)
     record('W');
     hardware = value;
 }
-static bool of_property_present(void *node, const char *name)
-{
-    assert(node == &opt_in);
-    assert(!strcmp(name, S31_RUNTIME_D70B2_XTAL_DIAG_DT));
-    record('P');
-    return opt_in;
-}
 static ktime_t ktime_get(void) { record('T'); return now; }
 static s64 ktime_us_delta(ktime_t a, ktime_t b) { return (a - b) / 1000; }
 static s64 ktime_to_ms(ktime_t t) { return t / 1000000; }
@@ -98,10 +89,10 @@ static void check(unsigned fail_guard, unsigned bad_read, u32 start, bool enable
                   bool timg, bool plain, const char *events, u32 end,
                   const char *diagnosis)
 {
-    struct device dev = { &opt_in };
+    struct device dev = { NULL };
     struct runtime runtime = { .deadline_ms = 115, .session.lease.live.generation = 1 };
     struct s31_icg_bench bench = { (char *)&hardware, timg ? &hardware : NULL };
-    struct s31_prepared_bench p = { &bench, &dev, &runtime };
+    struct s31_prepared_bench p = { &bench, &dev, &runtime, enable };
     struct s31_rc_trial rc = { &p, { start, 0x2004 }, 99000000, 20 };
     int result;
 
@@ -109,7 +100,6 @@ static void check(unsigned fail_guard, unsigned bad_read, u32 start, bool enable
     mismatch = bad_read;
     guards = reads = length = 0;
     calls[0] = message[0] = 0;
-    opt_in = enable;
     now = 100000000;
     hardware = start;
 
@@ -123,6 +113,7 @@ static void check(unsigned fail_guard, unsigned bad_read, u32 start, bool enable
     assert(!strcmp(calls, events));
     assert(hardware == end && rc.expected[S31_ANA_OBS_CFG] == end);
     assert(rc.expected[S31_ANA_OBS_ROUTE] == 0x2004);
+    assert(rc.deadline == 99000000 && rc.reserve == 20 && runtime.deadline_ms == 115);
     if (!diagnosis) {
         assert(!message[0]);
         return;
@@ -135,26 +126,26 @@ static void check(unsigned fail_guard, unsigned bad_read, u32 start, bool enable
 
 int main(void)
 {
-    check(1, 0, 0xfeff, true, true, false, "GPTL", 0xfeff,
+    check(1, 0, 0xfeff, true, true, false, "GTL", 0xfeff,
           "inverse=1 boundary=pre-guard store_attempted=0 actual_old=unread "
           "expected_old=0000feff expected_next=0000ffff expected_selector=0000feff ");
-    check(2, 0, 0xfeff, true, true, false, "GRWGPTL", 0xffff,
+    check(2, 0, 0xfeff, true, true, false, "GRWGTL", 0xffff,
           "inverse=1 boundary=post-guard store_attempted=1 actual_old=0000feff "
           "expected_old=0000feff expected_next=0000ffff expected_selector=0000ffff ");
-    check(3, 0, 0xfeff, true, true, false, "GRWGGPTL", 0xffff,
+    check(3, 0, 0xfeff, true, true, false, "GRWGGTL", 0xffff,
           "inverse=2 boundary=pre-guard store_attempted=0 actual_old=unread "
           "expected_old=0000ffff expected_next=0000f7ff expected_selector=0000ffff ");
-    check(0, 2, 0xfeff, true, true, false, "GRWGGRPTL", 0xffff,
+    check(0, 2, 0xfeff, true, true, false, "GRWGGRTL", 0xffff,
           "inverse=2 boundary=old-mismatch store_attempted=0 actual_old=0000fffe "
           "expected_old=0000ffff expected_next=0000f7ff expected_selector=0000ffff ");
-    check(4, 0, 0xfeff, true, true, false, "GRWGGRWGPTL", 0xf7ff,
+    check(4, 0, 0xfeff, true, true, false, "GRWGGRWGTL", 0xf7ff,
           "inverse=2 boundary=post-guard store_attempted=1 actual_old=0000ffff "
           "expected_old=0000ffff expected_next=0000f7ff expected_selector=0000f7ff ");
-    check(2, 0, 0xffff, true, true, false, "GRGPTL", 0xffff,
+    check(2, 0, 0xffff, true, true, false, "GRGTL", 0xffff,
           "inverse=1 boundary=post-guard store_attempted=0 actual_old=0000ffff "
           "expected_old=0000ffff expected_next=0000ffff expected_selector=0000ffff ");
     check(0, 0, 0xfeff, true, true, false, "GRWGGRWG", 0xf7ff, NULL);
-    check(2, 0, 0xfeff, false, true, false, "GRWGP", 0xffff, NULL);
+    check(2, 0, 0xfeff, false, true, false, "GRWG", 0xffff, NULL);
     check(2, 0, 0xfeff, true, false, false, "GRWG", 0xffff, NULL);
     check(2, 0, 0xfeff, true, true, true, "GRWG", 0xffff, NULL);
     puts("D70-B2 SAR2/XTAL inverse model passed (10 cases)");
@@ -163,7 +154,8 @@ int main(void)
 with tempfile.TemporaryDirectory() as tmp:
     model = Path(tmp) / "model.c"
     binary = Path(tmp) / "model"
-    model.write_text(opt_in + "\n" + prefix + helpers + tests)
-    subprocess.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    str(model), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    model.write_text(prefix + helpers + tests)
+    for flags in ([], ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]):
+        subprocess.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        *flags, str(model), "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)

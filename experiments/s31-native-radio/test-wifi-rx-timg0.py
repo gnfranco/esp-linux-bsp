@@ -119,7 +119,7 @@ static void check(bool on, bool root, const char *reason, unsigned samples, bool
     memcpy(before, timer, sizeof(timer));
     guards = reads = timg_reads = result_reads = timeout_reads = 0;
     now = 0;
-    s31_rx_timg_capture(&rc, &s, 7, expected_route);
+    s31_rx_timg_capture(&rc, &s, 7, expected_route, S31_LPCON_CLK_BASE);
     assert(reason ? s.timg.reason && !strcmp(s.timg.reason, reason) : !s.timg.reason);
     assert(s.timg.valid == (reason && !strcmp(reason, "ok")));
     assert(s.timg.changed == changed);

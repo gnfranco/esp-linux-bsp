@@ -16,6 +16,7 @@ def section(first, last):
 model = r"""
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -34,6 +35,9 @@ typedef unsigned dma_addr_t;
 #define GENMASK(h,l) ((UINT32_MAX >> (31-(h))) & (UINT32_MAX << (l)))
 #define S31_LPCON_CLK_BASE BIT(2)
 #define S31_LPCON_CLK_COEX BIT(1)
+#define S31_LPCON_CLK_WIFIPWR BIT(0)
+#define lockdep_assert_held(lock) ((void)0)
+#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #define S31_RF_PWC 0x184
 #define S31_RF_PWC_ON 0xffff0000u
 #define S31_PMU_CLK_STATE0 0x1c8
@@ -50,7 +54,6 @@ typedef unsigned dma_addr_t;
 #define S31_RX_AGC_DISABLE BIT(29)
 #define S31_MAC_ON_RX_WINDOW_MS 4000
 #define S31_MAC_RX_WINDOW_US 200000
-#define S31_D71_INVERSE_RESERVE_MS 500
 #define S31_PREP_LP 0
 #define EIO 5
 #define dma_wmb() ((void)0)
@@ -208,6 +211,7 @@ static int regmap_read(void *map, unsigned offset, u32 *word)
     assert(!"unexpected LP AON read");
     return !map && offset && word;
 }
+struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
     struct s31_icg_bench *b;
     struct runtime *runtime;
@@ -215,7 +219,9 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_sniffer, worker_mac_on_rx_release;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root, worker_mac_on_rx_d71;
-    struct { u32 expected[1]; } journal;
+    struct s31_prepared_journal journal;
+    bool worker_mac_on_rx_d72, mac_rx_wifipwr_on;
+    u32 d72_check_gate;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
 };
@@ -240,11 +246,23 @@ struct s31_rc_trial {
 """.replace("typedef int64_t ktime_t;", "typedef int64_t ktime_t;\ntypedef uint64_t u64;")
 
 stubs = r"""
-static bool s31_runtime_clock_check(void *j)
+static int s31_runtime_clock_check(struct s31_prepared_journal *j)
 {
     (void)j;
     assert(!"unexpected D71 guard");
     return false;
+}
+static int s31_prepared_check_policy(struct s31_prepared_journal *j, u32 gate)
+{
+    (void)j; (void)gate;
+    assert(!"unexpected D72 policy guard");
+    return 0;
+}
+static int s31_runtime_clock_grant(struct s31_prepared_bench *p)
+{
+    (void)p;
+    assert(!"unexpected D72 grant");
+    return 0;
 }
 static bool s31_worker_bias_time_check(struct s31_prepared_bench *p, u64 reserve, bool report)
 {
@@ -497,7 +515,8 @@ with tempfile.TemporaryDirectory(prefix="s31-d68-") as tmp:
     path = Path(tmp)
     (path / "test.c").write_text(
         section("#define S31_LPCON_WIFI_LP_CLK_CONF", "#define S31_LPCON_CLK_BASE")
-        + model + "struct s31_mac_rx_window_sample { u8 desc[4]; };\n"
+        + model + section("#define S31_D71_INVERSE_RESERVE_MS", "struct s31_mac_rx_window_sample")
+        + "struct s31_mac_rx_window_sample { u8 desc[4]; };\n"
         + section("enum s31_rx_phy_phase {", "static bool s31_worker_mac_rx_window_inventory")
         + stubs + section("static void s31_rx_phy_read(", "/*\n * D66 changes")
         + section("static noinline int s31_worker_mac_rx_window_trial(", "static int s31_worker_mac_clock_trial(")

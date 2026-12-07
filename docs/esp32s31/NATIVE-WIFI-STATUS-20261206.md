@@ -1,5 +1,48 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D72 complete on silicon — 2026-12-07 UTC
+
+Kernel 98cd4a6a8c46c4699c9c1222906c466ef6abf949: default-off,
+isolated WIFIPWR ordinary enable bit 0 (2010f018), after verified
+D71 RC_SLOW route selection. Separate diagnostic correction
+5cd10fe91f07001e0cae121856cc7d8636ebb104 retains the original
+DT opt-in for SAR2 failure-only logging, no MMIO or timing change.
+First physical attempt safely refused before either experimental
+store: all five PRE periodic counts 263, valid but no movement,
+stage=d71-pre, FE release/RX timestamps zero. Full restore and
+UART PASS, 2352 external beacons/no drops, evidence SHA
+f4de44e86645cc3d61fe355ffecd55652f53b5e42daad8df78991f3a3c9ee7ad.
+
+One bounded identical-candidate repeat passed. Exact selector
+0 -> 1 with gate 4; gate 4 -> 5 with route 1, MAC RX disabled
+and FE released; RX; verified disable; gate 5 -> 4; selector
+1 -> 0; FE inverse. Eleven stable pairs; unchanged force/map
+4/66660000, root/probe/power 04000000/0/40000000. 51/51 D68
+reads valid, vector changes ONLY ordinary gate 4/5/5, LOCK_UNKNOWN.
+15/15 TIMG0 values valid: PRE 262/264/263/263/263, POST_RX
+262/263/263/263/263, POST_WINDOW 262/262/263/263/263.
+D72_WIFIPWR_GATE_DIAGNOSTIC_PASS RC_SLOW=LIVE_OBSERVED_WITHIN_PRE.
+200000 us requested, 744262 us worker elapsed; unchanged DMA
+descriptors and buffers, no native frame evidence. 2261 external
+channel-7 beacons, zero drops. Full original flash digest, runtime
+and UART-free PASS, FINAL_STATUS=0. Final evidence SHA
+ba575919830cd55ebea64d41304caa94c75a8ca0d306597cdf3c707dee9d1f60;
+both 27/27 manifest sets verified on Linvora; independent D72
+decoder reproduced marker and counts. All 116 legacy model
+markers + two D72/profile diagnostic markers, optimized/sanitized
+focused fault models, strict checkpatch and RV32 XIP build PASS.
+[D72 report](../../experiments/s31-native-radio/wifi-runtime-worker-wifipwr-gate-d72.md).
+
+**Next D73:** audit only the additional COEX bit on the matched
+D72 control (route 1, gate 5 -> 7 -> 5); receiving IDF gate 7,
+same selector/map. Require pinned S31-specific evidence, distinct
+exact leases and guarded inverse order; no simultaneous multiple
+bit change, no deadline relaxation, no speculative RF changes.
+D72 is a physical configuration diagnostic PASS, not proof of
+destination clock delivery or actual RFPLL lock. Still no native
+beacon. All builds/QA on Linvora; W510 bench only. No upstream PR.
+
+
 
 ## Update: D71 complete on silicon — 2026-12-07 UTC
 

@@ -36,7 +36,11 @@ def require(ok, message):
 
 
 def validate(log, base):
-    _, counts = validate_timg(log, base, expected_routes=(0, 1, 1))
+    return _validate(log, base, expected_gates=(4, 4, 4))
+
+
+def _validate(log, base, *, expected_gates):
+    _, counts = validate_timg(log, base, expected_routes=(0, 1, 1), expected_gates=expected_gates)
     require(len(set(counts["PRE"])) > 1, "requires movement within PRE")
 
     edges = records(log, EDGE_TAG, EDGE)
@@ -59,10 +63,11 @@ def validate(log, base):
 
     force = None
     intervals = []
-    for (_, row), (phase, side, route) in zip(pairs, (
-            ("SET", "before", 0), ("SET", "after", 1),
-            ("RESTORE", "before", 1), ("RESTORE", "after", 0),
-            *((phase, "sample", route) for phase, route in zip(PHASES, (0, 1, 1))))):
+    for (_, row), (phase, side, route, gate) in zip(pairs, (
+            ("SET", "before", 0, 4), ("SET", "after", 1, 4),
+            ("RESTORE", "before", 1, 4), ("RESTORE", "after", 0, 4),
+            *((phase, "sample", route, gate)
+              for phase, route, gate in zip(PHASES, (0, 1, 1), expected_gates)))):
         require(row.group(2, 3) == (phase, side), "paired record identity")
         require(row[6] == row[7], "unstable paired words")
         words = struct.unpack("<9I", bytes.fromhex(row[6]))
@@ -71,7 +76,7 @@ def validate(log, base):
         ctrl = 0x8005b000 if phase in PHASES[1:] else 0x0005b000
         fe = 0x4080ca50 if phase == "PRE" else 0x4080c850
         require(force & 3 == 0 and words ==
-                (route, 4, force, 0x66660000, ctrl, 0x04000000, 0, 0x40000000, fe),
+                (route, gate, force, 0x66660000, ctrl, 0x04000000, 0, 0x40000000, fe),
                 "route, isolation, map, MAC, root or FE endpoint")
         intervals.append(tuple(map(int, row.group(4, 5))))
 

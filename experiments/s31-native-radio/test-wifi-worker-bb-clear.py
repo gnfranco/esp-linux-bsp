@@ -1057,6 +1057,7 @@ struct s31_icg_bench {bool granted; struct s31_prepared_bench *runtime_owner; vo
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
+struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
     struct s31_runtime *runtime;
     struct s31_prepared_session session;
@@ -1078,11 +1079,13 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_sniffer;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root;
-    bool worker_mac_on_rx_d71;
+    bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, worker_d70b2_xtal_diag;
     bool worker_mac_on_tx_isolation;
     unsigned mac_on_base_attempted, mac_on_base_verified;
     unsigned mac_clock_attempted, mac_clock_verified;
-    struct { u32 expected[1]; } journal;
+    struct s31_prepared_journal journal;
+    bool mac_rx_wifipwr_on;
+    u32 d72_check_gate;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
     u32 freq_ana_observed, freq_ana_verified, freq_ana_command;
@@ -2293,7 +2296,13 @@ static int s31_cal_check(const struct s31_cal_lease *lease, struct s31_cal_handl
 }
 
 #define S31_PREP_LP 0
-static bool s31_runtime_clock_check(void *journal)
+static int s31_prepared_check_policy(struct s31_prepared_journal *journal, u32 gate)
+{
+    (void)journal; (void)gate;
+    assert(!"D72 policy belongs to its extracted fault model");
+    return 0;
+}
+static int s31_runtime_clock_check(struct s31_prepared_journal *journal)
 {
     (void)journal;
     assert(!"unexpected D71 guard");
@@ -4694,11 +4703,11 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[75]; };
+struct device_node { const char *flags[77]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
-    for(unsigned i=0;i<ARRAY_SIZE(np->flags);i++)
+    for(unsigned i=0;np && i<ARRAY_SIZE(np->flags);i++)
         if(np->flags[i] && !strcmp(np->flags[i],key))
             return true;
     return false;
@@ -5027,10 +5036,28 @@ static void test_bias_profiles(void)
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[72]=S31_RUNTIME_MAC_ON_RX_TIMG_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_mac_on_rx_d71 && !p.worker_mac_on_rx_coex);
+    assert(p.worker_mac_on_rx_d71 && !p.worker_mac_on_rx_coex && !p.worker_mac_on_rx_d72);
+    assert(!claims.of_node && !p.worker_d70b2_xtal_diag);
     assert(s31_worker_mac_clock_dwell_ms(&p)==56150);
+    np.flags[75]=S31_RUNTIME_MAC_ON_RX_D72_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_d72 && s31_worker_mac_clock_dwell_ms(&p)==56150);
+    for (unsigned i=72;i<=73;i++) {
+        const char *saved=np.flags[i];
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
     np.flags[74]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[74]=NULL;
+    np.flags[76]=S31_RUNTIME_D70B2_XTAL_DIAG_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!claims.of_node && p.worker_d70b2_xtal_diag);
+    np.flags[75]=np.flags[76]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!p.worker_mac_on_rx_d72 && !p.worker_d70b2_xtal_diag);
+    puts("D72_PROFILE_AND_SAR2_REGISTRATION_PASS");
     np.flags[74]=np.flags[73]=np.flags[72]=NULL;
     np.flags[70]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
@@ -5226,8 +5253,12 @@ static void test_rc_params(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--profile-only")) {
+        test_bias_profiles();
+        return 0;
+    }
     test_rc_params();
     u32 x=0,bad=2;
     test_bias_profiles();
@@ -7465,4 +7496,5 @@ with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     )
     for flags in builds:
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
-        subprocess.run([str(path/"test")],check=True)
+        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:]==["--profile-only"]
+                       else [str(path/"test")], check=True)

@@ -28,8 +28,9 @@ def validate(log, base):
     return _validate(log, base, expected_routes=(0, 0, 0))
 
 
-def _validate(log, base, *, expected_routes):
-    if _validate_root(log, base, expected_routes=expected_routes) != ((0x04000000, 0, 0x40000000),) * len(PHASES):
+def _validate(log, base, *, expected_routes, expected_gates=(4, 4, 4)):
+    roots = _validate_root(log, base, expected_routes=expected_routes, expected_gates=expected_gates)
+    if roots != ((0x04000000, 0, 0x40000000),) * len(PHASES):
         raise RuntimeError("D70-B2 LP root configuration mismatch")
     rows = records(log, TAG, RECORD)
     if len(rows) != len(PHASES) or any(row is None for _, row in rows):

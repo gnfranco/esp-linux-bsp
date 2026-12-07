@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the exact D71 guard and transition code against fault-injected MMIO."""
+"""Compile the exact D71 and D72 guards and transitions against fault-injected MMIO."""
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +18,10 @@ prefix = r"""
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
+#define U32_MAX UINT32_MAX
+#define lockdep_assert_held(lock) assert(bench_locked)
+#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,10 +36,13 @@ typedef int64_t ktime_t;
 #define S31_MAC_RELOAD_CTRL 0
 #define S31_RF_PWC_ON 0xffff0000
 struct s31_icg_bench { void *lp_aon, *pmu, *fe; };
-struct journal { u32 expected[1]; };
+struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
     struct s31_icg_bench *b;
-    struct journal journal;
+    struct s31_prepared_journal journal;
+    bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, mac_rx_wifipwr_on;
+    bool worker_mac_on_rx_coex, mac_rx_coex_on;
+    u32 d72_check_gate;
     void *lp;
 };
 struct joint { u32 expected[1]; void *regs[1]; };
@@ -48,27 +55,54 @@ struct s31_rc_trial {
 };
 static u32 lp[32], pmu[64], fe[576], aon[2], control;
 static struct s31_icg_bench bench = { aon, pmu, fe };
-static struct s31_prepared_bench prepared = { &bench, {{0x66660000}}, lp };
+static struct s31_prepared_bench prepared = {
+    .b = &bench, .journal.expected = {0x66660000}, .lp = lp,
+};
 static struct joint joint = {{0x0005b000}, {&control}};
 static struct s31_rc_trial rc = { &prepared, &joint, NULL, 4000, 40 };
 static ktime_t now, outer;
 static unsigned guards, reads, writes, fail_guard, fail_prepared, fail_power, fail_aon;
 static unsigned drift_read, drop_write;
-static bool owner;
+static bool owner, bench_locked;
+static unsigned gate_policy_checks, fail_gate_policy, nested_checks, gate_writes;
 
 static ktime_t ktime_get(void) { return ++now; }
 static ktime_t ktime_add_ms(ktime_t t, unsigned ms) { return t + ms; }
 static bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
+static int s31_prepared_check_hw(struct s31_prepared_journal *j);
+static int s31_runtime_clock_check(struct s31_prepared_journal *j);
+static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *trial)
+{
+    assert(trial == &rc && bench_locked);
+    return owner && now < trial->deadline && now + trial->reserve < outer;
+}
+static int s31_runtime_clock_grant(struct s31_prepared_bench *p)
+{
+    assert(p == &prepared && bench_locked);
+    return owner;
+}
+static int s31_prepared_check_policy(struct s31_prepared_journal *j, u32 gate)
+{
+    assert(j == &prepared.journal && bench_locked && owner);
+    if (gate != U32_MAX && ++gate_policy_checks == fail_gate_policy)
+        return 0;
+    return lp[8] == 0x66660000 && (gate == U32_MAX || lp[6] == gate);
+}
 static bool s31_rx_lp_route_guard(struct s31_rc_trial *trial, u32 expected_fe)
 {
     assert(trial == &rc && expected_fe == 0x4080c850);
     ++guards;
+    if (prepared.journal.check != s31_runtime_clock_check) {
+        ++nested_checks;
+        if (!prepared.journal.check(&prepared.journal))
+            return false;
+    }
     return owner && now < trial->deadline && guards != fail_guard;
 }
-static bool s31_runtime_clock_check(struct journal *j)
+static int s31_runtime_clock_check(struct s31_prepared_journal *j)
 {
     assert(j == &prepared.journal);
-    return guards != fail_prepared;
+    return (!fail_prepared || guards != fail_prepared) && s31_prepared_check_hw(j);
 }
 static bool s31_worker_rf_pwr_match(struct s31_prepared_bench *p, const u32 *clocks, u32 power)
 {
@@ -93,8 +127,16 @@ static int regmap_read(void *map, unsigned offset, u32 *out)
 }
 static void writel(u32 value, void *reg)
 {
-    assert(owner && reg == lp + 3 && value <= 1);
-    assert(*(u32 *)reg == (value ^ 1));
+    assert(owner && bench_locked);
+    if (reg == lp + 6) {
+        assert((value == 4 || value == 5) && lp[6] == (value ^ 1));
+        assert(lp[3] == 1 && control == 0x0005b000 && fe[0x890 / 4] == 0x4080c850);
+        assert(prepared.journal.check == s31_runtime_clock_check);
+        ++gate_writes;
+    } else {
+        assert(reg == lp + 3 && value <= 1 && lp[6] == 4);
+        assert(lp[3] == (value ^ 1));
+    }
     if (++writes != drop_write)
         *(u32 *)reg = value;
 }
@@ -108,7 +150,7 @@ static void reset(void)
     set = restore = (struct s31_d71_edge){};
     pre = (struct s31_rx_phy_snapshot){
         .lp_route_valid = true,
-        .d71 = {.valid = true, .words = {{.force = 4}}},
+        .d71 = {.valid = true, .words = {{.gate = 4, .force = 4}}},
         .timg = {.valid = true, .changed = true},
     };
     lp[3] = 0;
@@ -122,12 +164,141 @@ static void reset(void)
     rc.deadline = outer = 4000;
     now = guards = reads = writes = 0;
     fail_guard = fail_prepared = fail_power = fail_aon = drop_write = drift_read = 0;
-    owner = true;
+    owner = bench_locked = true;
+    gate_policy_checks = fail_gate_policy = nested_checks = gate_writes = 0;
+    prepared.worker_mac_on_rx_d71 = true;
+    prepared.worker_mac_on_rx_d72 = prepared.mac_rx_wifipwr_on = false;
+    prepared.worker_mac_on_rx_coex = prepared.mac_rx_coex_on = false;
+    prepared.journal.check = s31_runtime_clock_check;
 }
 
 static int transition(bool enable, bool recovery)
 {
     return s31_d71_transition(&rc, &pre, enable ? &set : &restore, enable, recovery);
+}
+
+static struct s31_d71_edge gate_set, gate_restore;
+
+static void start_d72(void)
+{
+    reset();
+    gate_set = gate_restore = (struct s31_d71_edge){};
+    prepared.worker_mac_on_rx_d72 = true;
+    assert(!transition(true, false));
+    assert(lp[3] == 1 && lp[6] == 4 && gate_writes == 0);
+    guards = reads = gate_policy_checks = nested_checks = 0;
+}
+
+static int enable_gate(void)
+{
+    int ret = s31_d72_transition(&rc, &set.after.words[0], &gate_set, true);
+    assert(prepared.journal.check == s31_runtime_clock_check);
+    return ret;
+}
+
+static int inverse_gate(bool started, bool disabled)
+{
+    int ret = s31_d72_inverse(&rc, &set, &gate_set, &gate_restore, started, disabled);
+    assert(prepared.journal.check == s31_runtime_clock_check);
+    return ret;
+}
+
+static void test_prepared_gate_profiles(void)
+{
+    reset();
+    assert(s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 5;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 6;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+
+    prepared.worker_mac_on_rx_d71 = false;
+    prepared.worker_mac_on_rx_coex = prepared.mac_rx_coex_on = true;
+    assert(s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 7;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 4;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+
+    prepared.mac_rx_wifipwr_on = true;
+    lp[6] = 5;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+    prepared.worker_mac_on_rx_d72 = true;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+}
+
+static void test_d72(void)
+{
+    start_d72();
+    assert(!enable_gate() && gate_set.verified && nested_checks == 6);
+    assert(lp[6] == 5 && prepared.mac_rx_wifipwr_on && gate_writes == 1);
+    assert(s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 4;
+    assert(!s31_runtime_clock_check(&prepared.journal));
+    lp[6] = 5;
+    assert(inverse_gate(true, false) == -EIO && !gate_restore.begin);
+    assert(!inverse_gate(true, true) && gate_restore.verified && gate_restore.store);
+    assert(inverse_gate(true, true) == -EIO && gate_writes == 2);
+    assert(!transition(false, false) && lp[3] == 0 && lp[6] == 4);
+
+    start_d72();
+    drop_write = 2;
+    assert(enable_gate() == -EIO && gate_set.store && !gate_set.verified && lp[6] == 4);
+    assert(!inverse_gate(false, false) && gate_restore.verified && !gate_restore.store);
+    assert(!transition(false, false) && gate_writes == 1);
+
+    start_d72();
+    fail_guard = 4;
+    assert(enable_gate() == -EIO && !prepared.mac_rx_wifipwr_on && lp[6] == 5);
+    assert(!s31_runtime_clock_check(&prepared.journal));
+    assert(!inverse_gate(false, false) && gate_restore.store);
+    assert(!transition(false, false) && gate_writes == 2);
+
+    for (unsigned i = 1; i <= 18; i++) {
+        start_d72();
+        fail_gate_policy = i;
+        assert(enable_gate() == -EIO);
+        assert(gate_writes == (i > 9));
+        if (gate_set.store)
+            assert(!inverse_gate(false, false));
+        else
+            assert(inverse_gate(false, false) == -EIO && !gate_restore.begin);
+    }
+
+    for (unsigned i = 0; i < 13; i++) {
+        start_d72();
+        assert(!enable_gate());
+        switch (i) {
+        case 0: lp[6] = 7; break;
+        case 1: lp[3] = 0; break;
+        case 2: lp[7] = 8; break;
+        case 3: lp[8] ^= 0x10; break;
+        case 4: control |= BIT(31); break;
+        case 5: fe[0x890 / 4] ^= 1; break;
+        case 6: aon[0] ^= 1; break;
+        case 7: aon[1] = 1; break;
+        case 8: pmu[0xd0 / 4] ^= 1; break;
+        case 9: owner = false; break;
+        case 10: outer = now; break;
+        case 11: fail_power = guards + 1; break;
+        case 12: drift_read = reads + 4; break;
+        }
+        assert(inverse_gate(true, true) == -EIO && !gate_restore.verified && gate_writes == 1);
+        assert(inverse_gate(true, true) == -EIO && gate_writes == 1);
+        assert(transition(false, false) == -EIO && writes == 2);
+    }
+
+    start_d72();
+    assert(!enable_gate());
+    drop_write = 3;
+    assert(inverse_gate(true, true) == -EIO && gate_restore.store && lp[6] == 5);
+    assert(inverse_gate(true, true) == -EIO && gate_writes == 2);
+    assert(transition(false, false) == -EIO && writes == 3);
+
+    start_d72();
+    rc.deadline = 1600;
+    assert(enable_gate() == -EIO && !gate_writes);
+    puts("D72_WIFIPWR_GATE_FAULT_MODEL_PASS");
 }
 
 int main(void)
@@ -213,6 +384,8 @@ int main(void)
     assert(!s31_d71_can_inverse(&set, &restore, true, true));
 
     puts("D71_ROUTE_GUARD_MODEL_PASS");
+    test_prepared_gate_profiles();
+    test_d72();
 }
 """
 
@@ -220,6 +393,7 @@ code = (
     prefix
     + section("#define S31_LPCON_WIFI_LP_CLK_CONF", "/* Keep the underlying PREPARED")
     + section("#define S31_MAC_RX_WINDOW_US", "struct s31_mac_rx_window_sample")
+    + section("static int s31_prepared_check_hw(", "/* The write journal remains")
     + section("#define S31_LP_AON_ROOT_CLK_CONF", "struct s31_mac_rx_window {")
     + section("static bool s31_d71_live(", "static void s31_rx_lp_route_capture(")
     + section("static bool s31_d71_sample(", "static void s31_d71_report_edge(")
