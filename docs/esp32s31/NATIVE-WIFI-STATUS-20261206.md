@@ -1,5 +1,37 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D70-B2 native checkpoint — 2026-12-07 UTC
+
+Original-flash U-Boot read-only TIMG0 preflight measured periodic VALID
+counts 260/261 (153.26–153.85 kHz against 40 MHz XTAL); runtime,
+full digest and UART restored. Native default-off collector prepared
+and passed software QA, including 116 legacy model markers, optimized/
+sanitized focused tests, strict checkpatch and RV32 XIP build. No new
+MMIO writes in the collector. Native physical qualification did not pass.
+
+Three attempts on W510, same candidate digest
+d24fded35bb97a3cc61cf0e243951e77b3fe34cf88728e83403da5031c7a8b24:
+first stopped at stale host 18-claim guard (actual exact 22); corrected
+runner passed. Second and bounded repeat failed in preexisting SAR2/XTAL
+restore before RX/TIMG0 capture, POST_CAP-to-SAR2 420.357/416.176 ms
+versus 23 earlier successes 328.534–383.133 ms and local 400 ms
+deadline. The logged selector 0000ffff is software expectation, not
+MMIO readback. Deadline consistent; exact failed predicate unknown.
+All three full original 16 MiB digest, runtime and UART-free PASS;
+FINAL_STATUS=1 (abort). RF 2266/3130/3100 independent beacons, no
+capture drops. Evidence 25/27/27 manifest files reverified Linvora.
+See [D70-B2 checkpoint](../../experiments/s31-native-radio/wifi-runtime-worker-timg0-d70b2-checkpoint.md).
+
+**Next:** no repeat of the identical candidate. Instrument only
+SAR2/XTAL inverse failure boundary, store attempt/previous guarded
+read, local/outer timing slack, no additional MMIO or relaxed
+guard/deadline. Native RC_SLOW remains UNKNOWN. [D71 audit](../../experiments/s31-native-radio/wifi-runtime-worker-wifipwr-route-d71-audit.md)
+completed read-only: route bit 0 alone with WIFIPWR/COEX gates and
+force bits clear, distinct later WIFIPWR gate trial. Hold D71 until
+qualified native liveness. No unqualified kernel pushed. Build and
+all software QA on Linvora-dev only; W510 physical bench only.
+
+
 ## Update: D70-B2 audit checkpoint — 2026-12-06
 
 Native RC_SLOW liveness remains UNKNOWN. Recovered exact D70-B SPL
