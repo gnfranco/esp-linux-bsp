@@ -1,6 +1,42 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
-**Current execution handoff:** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
+**Baseline execution handoff (read with current D74-A checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
+
+## Update: D74-A source audit and physical ROM probe — 2026-12-07 UTC
+
+Two Codex audits returned NO-GO for unqualified RX counter MMIO
+reads, not for the entire project. S31 libpp.a maps rx_mpdu
+2010430c[15:0], rx_end_cnt 2010438c[15:0], rx_datasuc
+20104388[15:0], and BB-related errors 20104310/14/18[9:0].
+Repeated getter loads and separate clear support intended
+non-destructive behavior, but the normal promiscuous-RX whole-word
+latch/side-effects, enable/reset/ownership, overflow and actual
+increment boundary remain unproven. No sampler firmware built or
+flashed. Private drafts must not be used until qualified.
+
+New physical source probe (original Linux, RAM-only, O_RDONLY
+mask-ROM, no peripheral reads or ROM invocation) matched 7 named
+dispatch entries and 231/231 double-read code words on ECO0.
+D74_ROM_SOURCE_PASS, same running boot ID, both harts, eth0, no
+screened faults, UART_FREE, status 0. No flash write. The S31 ROM
+bodies identify CCA count words 20107c5c[26:0]/20107c60[26:0],
+status 20107c5c[27], and a separate explicit setup at 20107c58.
+No evidence of autonomous passive-mode counting or packet detect.
+Existing RSSI/noise formula independently corroborated; no
+meaningful direct RX power routine safety proof. No native beacon,
+LOCK_UNKNOWN.
+
+Report and evidence: [D74-A](../../experiments/s31-native-radio/wifi-rx-observability-d74a.md).
+Private evidence archive SHA256
+14aa70fe2ff79335995cf63c82c5f6923fe6e88210323ccebc6047b961fc0c26,
+7/7 manifest entries reverified on Linvora. D73 kernel unchanged.
+Next gate: establish same-S31 whole-word read contract and
+increment/reset/enable path for one MAC statistic or autonomous
+BB CCA observation, then actual IDF passive-beacon correlation.
+No speculative reads/writes; no D74-B until a qualified
+discriminator; no upstream PR. W510 physical bench only,
+Linvora all builds/QA.
+
 
 ## Update: D73 physically observed, independent replay PASS — 2026-12-07 UTC
 
