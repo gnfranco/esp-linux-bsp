@@ -201,6 +201,7 @@ static void dev_info(void *dev, const char *fmt, ...)
 }
 
 struct runtime {
+    uint64_t deadline_ms;
     struct { struct { struct { unsigned long long generation; } live; } lease; } session;
 };
 struct s31_icg_bench { void *pmu, *ana, *fe, *rx_agc, *lp_aon, *hp, *timg0, *timg_tee, *timg_pms_self, *timg_pms_timer; };
@@ -221,6 +222,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root, worker_mac_on_rx_d71;
     struct s31_prepared_journal journal;
     bool worker_mac_on_rx_d72, mac_rx_wifipwr_on;
+    bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
     u32 d72_check_gate;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
@@ -246,6 +248,11 @@ struct s31_rc_trial {
 """.replace("typedef int64_t ktime_t;", "typedef int64_t ktime_t;\ntypedef uint64_t u64;")
 
 stubs = r"""
+static u64 s31_runtime_now_ms(void *p)
+{
+    assert(p);
+    return now / 1000000;
+}
 static int s31_runtime_clock_check(struct s31_prepared_journal *j)
 {
     (void)j;

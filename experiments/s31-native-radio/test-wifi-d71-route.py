@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the exact D71 and D72 guards and transitions against fault-injected MMIO."""
+"""Compile the exact D71–D73 guards and transitions against fault-injected MMIO."""
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +42,7 @@ struct s31_prepared_bench {
     struct s31_prepared_journal journal;
     bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
+    bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
     u32 d72_check_gate;
     void *lp;
 };
@@ -129,7 +130,9 @@ static void writel(u32 value, void *reg)
 {
     assert(owner && bench_locked);
     if (reg == lp + 6) {
-        assert((value == 4 || value == 5) && lp[6] == (value ^ 1));
+        assert(((value == 4 || value == 5) && lp[6] == (value ^ 1)) ||
+               (prepared.worker_mac_on_rx_d73 && (value == 5 || value == 7) &&
+                lp[6] == (value ^ 2)));
         assert(lp[3] == 1 && control == 0x0005b000 && fe[0x890 / 4] == 0x4080c850);
         assert(prepared.journal.check == s31_runtime_clock_check);
         ++gate_writes;
@@ -169,6 +172,7 @@ static void reset(void)
     prepared.worker_mac_on_rx_d71 = true;
     prepared.worker_mac_on_rx_d72 = prepared.mac_rx_wifipwr_on = false;
     prepared.worker_mac_on_rx_coex = prepared.mac_rx_coex_on = false;
+    prepared.worker_mac_on_rx_d73 = prepared.mac_rx_d73_coex_on = prepared.d73_uncertain = false;
     prepared.journal.check = s31_runtime_clock_check;
 }
 
@@ -301,6 +305,92 @@ static void test_d72(void)
     puts("D72_WIFIPWR_GATE_FAULT_MODEL_PASS");
 }
 
+static struct s31_d71_edge coex_set, coex_restore;
+
+static void start_d73(void)
+{
+    start_d72();
+    prepared.worker_mac_on_rx_d73 = true;
+    coex_set = coex_restore = (struct s31_d71_edge){};
+    assert(!enable_gate() && lp[6] == 5);
+}
+
+static int enable_coex(void)
+{
+    int ret = s31_d73_transition(&rc, &gate_set.after.words[0], &coex_set, true, false, false);
+    assert(prepared.journal.check == s31_runtime_clock_check);
+    return ret;
+}
+
+static int inverse_coex(bool started, bool disabled)
+{
+    int ret = s31_d73_inverse(&rc, &gate_set, &coex_set, &coex_restore, started, disabled);
+    assert(prepared.journal.check == s31_runtime_clock_check);
+    return ret;
+}
+
+static void test_d73(void)
+{
+    start_d73();
+    assert(!enable_coex() && coex_set.store && coex_set.verified && gate_writes == 2);
+    assert(lp[6] == 7 && s31_runtime_clock_check(&prepared.journal));
+    assert(inverse_coex(true, false) == -EIO && !coex_restore.begin);
+    assert(!inverse_coex(true, true) && coex_restore.store && coex_restore.verified);
+    assert(inverse_coex(true, true) == -EIO && gate_writes == 3);
+    assert(lp[6] == 5 && s31_runtime_clock_check(&prepared.journal));
+    assert(!inverse_gate(true, true) && !transition(false, false) && writes == 6);
+
+    start_d73();
+    drop_write = writes + 1;
+    assert(enable_coex() == -EIO && coex_set.store && !coex_set.verified && lp[6] == 5);
+    assert(!inverse_coex(false, false) && coex_restore.verified && !coex_restore.store);
+    assert(!inverse_gate(false, false) && !transition(false, false) && writes == 5);
+
+    start_d73();
+    fail_guard = guards + 5;
+    assert(enable_coex() == -EIO && coex_set.store && lp[6] == 7);
+    assert(!inverse_coex(false, false) && coex_restore.store && lp[6] == 5);
+    assert(!inverse_gate(false, false) && !transition(false, false));
+
+    start_d73();
+    rc.deadline = 2201;
+    assert(enable_coex() == -EIO && !coex_set.store);
+    lp[6] = 7; /* A foreign endpoint is not owned by an unattempted SET. */
+    assert(inverse_coex(false, false) == -EIO && !coex_restore.store);
+    lp[6] = 5;
+    assert(inverse_coex(false, false) == -EIO && inverse_gate(false, false) == -EIO);
+    assert(transition(false, false) == -EIO && writes == 2);
+
+    for (unsigned i = 0; i < 10; i++) {
+        start_d73();
+        assert(!enable_coex());
+        switch (i) {
+        case 0: drop_write = writes + 1; break;
+        case 1: lp[6] = 5; break;
+        case 2: lp[3] = 0; break;
+        case 3: lp[7] = 8; break;
+        case 4: control |= BIT(31); break;
+        case 5: fe[0x890 / 4] ^= 1; break;
+        case 6: outer = now; break;
+        case 7: rc.deadline = now; break;
+        case 8: owner = false; break;
+        case 9: fail_gate_policy = gate_policy_checks + 2; break;
+        }
+        assert(inverse_coex(true, true) == -EIO && coex_restore.begin);
+        assert(!coex_restore.verified && !!coex_restore.store == (i == 0));
+        assert(inverse_coex(true, true) == -EIO && gate_writes == 2u + (i == 0));
+        assert(inverse_gate(true, true) == -EIO && !gate_restore.store);
+        assert(transition(false, false) == -EIO);
+    }
+
+    start_d73();
+    fail_guard = guards + 4; /* Lose the guard after pairing, before the store. */
+    assert(enable_coex() == -EIO && !coex_set.store);
+    assert(!inverse_coex(false, false) && !coex_restore.store && lp[6] == 5);
+    assert(!inverse_gate(false, false) && !transition(false, false));
+    puts("D73_COEX_ON_WIFIPWR_FAULT_MODEL_PASS");
+}
+
 int main(void)
 {
     reset();
@@ -386,6 +476,7 @@ int main(void)
     puts("D71_ROUTE_GUARD_MODEL_PASS");
     test_prepared_gate_profiles();
     test_d72();
+    test_d73();
 }
 """
 

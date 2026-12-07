@@ -1085,6 +1085,7 @@ struct s31_prepared_bench {
     unsigned mac_clock_attempted, mac_clock_verified;
     struct s31_prepared_journal journal;
     bool mac_rx_wifipwr_on;
+    bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
     u32 d72_check_gate;
     struct s31_rx_pbus_journal rx_pbus;
     enum s31_freq_ana_state freq_ana_state;
@@ -4703,7 +4704,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[77]; };
+struct device_node { const char *flags[78]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5051,6 +5052,21 @@ static void test_bias_profiles(void)
     np.flags[74]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[74]=NULL;
+    assert(!p.worker_mac_on_rx_d73 && !p.mac_rx_d73_coex_on);
+    np.flags[77]=S31_RUNTIME_MAC_ON_RX_D73_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!claims.of_node && p.worker_mac_on_rx_d73 && !p.mac_rx_d73_coex_on);
+    assert(s31_worker_mac_clock_dwell_ms(&p)==56150);
+    for (unsigned i=72;i<=75;i++) {
+        const char *saved=np.flags[i];
+        np.flags[i]=i==74 ? S31_RUNTIME_MAC_ON_RX_COEX_DT : NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[77]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!p.worker_mac_on_rx_d73 && p.worker_mac_on_rx_d72);
+    puts("D73_PROFILE_PASS");
     np.flags[76]=S31_RUNTIME_D70B2_XTAL_DIAG_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(!claims.of_node && p.worker_d70b2_xtal_diag);

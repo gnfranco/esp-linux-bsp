@@ -1,5 +1,48 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D73 physically observed, independent replay PASS — 2026-12-07 UTC
+
+Kernel c95c510c989b6018bc60100287aa27bb6bac1a99: default-off,
+isolated COEX bit 1 at 2010f018 on verified D72 WIFIPWR and
+D71 route. Separate COEX verified lease and uncertainty blockade,
+exact paired endpoints with full ownership/deadline guards and
+reversible single-bit writes. Same 4-second local window.
+
+One physical attempt: route 0 -> 1, ordinary gate 4 -> 5 -> 7,
+RX, verified disable, 7 -> 5 -> 4, route 1 -> 0, then FE inverse.
+15/15 stable pairs; 51/51 D68 reads valid; LPCON gate 4/7/7
+is the only change in the 17-word vector, LOCK_UNKNOWN. 15/15
+TIMG0 valid with fresh activity in PRE, 263/262/263/262/262.
+200000 us requested, 690716 us elapsed; zero DMA descriptor
+or buffer modifications. 1665 independent channel-7 beacons,
+0 capture drops. Original flash SHA-256 restored, restored runtime
+PASS, UART_FREE.
+
+Original automation FINAL_STATUS=1: two exact asynchronous MMC
+driver latency warnings interleaved deferred records, and the
+inherited parser rejected physical-line adjacency. D71 already
+exhibited an MMC latency warning. The original trace is preserved
+and the warning is not suppressed or claimed harmless to MMC.
+The D73 host-only parser repair recognizes only the exact
+timestamped unrelated printk for protocol record ordering;
+unchanged silicon image/lease. All 27/27 evidence files verified
+on W510 and Linvora; independent raw capture replay passed
+D73_COEX_ON_WIFIPWR_DIAGNOSTIC_PASS RC_SLOW=LIVE_OBSERVED_WITHIN_PRE.
+Evidence SHA 3fe5ffe4213334f1a5901b675451675bd7d25f581b05056772eee520c93db853.
+120 optimized/sanitized model markers, all focused cases, parsers,
+strict checkpatch and RV32 XIP build PASS. No repeat merely to
+change an automation exit code.
+[D73 report](../../experiments/s31-native-radio/wifi-runtime-worker-coex-on-wifipwr-d73.md).
+
+**Next D74:** the ordinary gate 7, route 1 and map 66660000 now
+match IDF proven RX, with no native frame. Audit S31-specific
+packet-detect/AGC/BB and BB-to-MAC/DMA visibility in actual IDF RX
+to design a read-only discriminator; consider the separate COEX
+LP selector 2010f008 (not sampled in the reference) and earlier
+lifecycle only with evidence. Do not blindly copy IDF PMU/MPLL,
+DAC or analog values. No proven RFPLL lock bit. No upstream PR,
+build/QA on Linvora only, W510 bench only.
+
 ## Update: D72 complete on silicon — 2026-12-07 UTC
 
 Kernel 98cd4a6a8c46c4699c9c1222906c466ef6abf949: default-off,
@@ -33,7 +76,7 @@ markers + two D72/profile diagnostic markers, optimized/sanitized
 focused fault models, strict checkpatch and RV32 XIP build PASS.
 [D72 report](../../experiments/s31-native-radio/wifi-runtime-worker-wifipwr-gate-d72.md).
 
-**Next D73:** audit only the additional COEX bit on the matched
+**Historical D72 next D73 (completed above):** audit only the additional COEX bit on the matched
 D72 control (route 1, gate 5 -> 7 -> 5); receiving IDF gate 7,
 same selector/map. Require pinned S31-specific evidence, distinct
 exact leases and guarded inverse order; no simultaneous multiple

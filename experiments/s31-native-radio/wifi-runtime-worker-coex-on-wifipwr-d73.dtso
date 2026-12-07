@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+/* Requires wifi-runtime-worker-wifipwr-gate-d72.dtso and its prerequisites. */
+&{/wifi-irq} {
+	esp,phy-mac-on-rx-coex-on-wifipwr-trial;
+};

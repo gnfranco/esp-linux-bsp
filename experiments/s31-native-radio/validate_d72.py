@@ -25,37 +25,20 @@ def require(ok, message):
 
 
 def validate(log, base):
-    counts = validate_route(log, base, expected_gates=GATES)
-    edges = records(log, EDGE_TAG, EDGE)
-    pairs = records(log, PAIR_TAG, PAIR)
-    require(len(edges) == 2 and len(pairs) == 4 and all(row for _, row in edges + pairs),
-            "missing or malformed gate evidence")
+    require("S31_D73_" not in log, "unexpected D73 evidence")
+    return _validate(log, base, expected_gates=GATES)
+
+
+def _validate(log, base, *, expected_gates):
+    counts = validate_route(log, base, expected_gates=expected_gates)
     route_edges = records(log, ROUTE_EDGE_TAG, ROUTE_EDGE)
     route_pairs = records(log, ROUTE_PAIR_TAG, ROUTE_PAIR)
     _, result = records(log, RESULT_TAG, RESULT)[0]
-    generation = result[1]
-    require(tuple(row[2] for _, row in edges) == ("SET", "RESTORE"), "edge order")
-    require(all(row[1] == generation for _, row in edges + pairs), "lease identity")
-    require([index for index, _ in pairs] == [index + step for index, _ in edges for step in (1, 2)]
-            and edges[1][0] == edges[0][0] + 3 and route_edges[0][0] == edges[1][0] + 3,
-            "gate evidence placement")
-
     # The selector set's verified after-pair is the baseline for both gate edges.
     baseline = struct.unpack("<9I", bytes.fromhex(route_pairs[1][1][6]))
-    intervals = []
-    for (_, row), (phase, side, gate) in zip(pairs, (
-            ("SET", "before", 4), ("SET", "after", 5),
-            ("RESTORE", "before", 5), ("RESTORE", "after", 4))):
-        require(row.group(2, 3) == (phase, side), "pair identity")
-        require(row[6] == row[7], "unstable gate pair")
-        require(struct.unpack("<9I", bytes.fromhex(row[6])) ==
-                (baseline[0], gate, *baseline[2:]), "gate edge policy")
-        intervals.append(tuple(map(int, row.group(4, 5))))
-
-    for (_, row), before, after in zip(edges, intervals[::2], intervals[1::2]):
-        begin, store, end = map(int, row.group(3, 4, 5))
-        require(begin <= before[0] < before[1] <= store <= after[0] < after[1] <= end,
-                "ordered gate pairs and store")
+    edges, _ = gate_evidence(log, EDGE, PAIR, EDGE_TAG, PAIR_TAG, result[1],
+                             baseline, (4, 5, 5, 4))
+    require(route_edges[0][0] == edges[1][0] + 3, "gate evidence placement")
     require(int(route_edges[0][1][5]) <= int(edges[0][1][3])
             < int(edges[0][1][5]) <= int(result[3]) < int(result[4])
             <= int(edges[1][1][3]) < int(edges[1][1][5]) <= int(route_edges[1][1][3]),
@@ -66,6 +49,34 @@ def validate(log, base):
             "controlled hold after the POST_RX pair")
     return counts
 
+
+
+def gate_evidence(log, edge_pattern, pair_pattern, edge_tag, pair_tag, generation,
+                  baseline, endpoints):
+    edges = records(log, edge_tag, edge_pattern)
+    pairs = records(log, pair_tag, pair_pattern)
+    require(len(edges) == 2 and len(pairs) == 4 and all(row for _, row in edges + pairs),
+            "missing or malformed gate evidence")
+    require(tuple(row[2] for _, row in edges) == ("SET", "RESTORE"), "edge order")
+    require(all(row[1] == generation for _, row in edges + pairs), "lease identity")
+    require([index for index, _ in pairs] == [index + step for index, _ in edges for step in (1, 2)]
+            and edges[1][0] == edges[0][0] + 3, "gate evidence placement")
+
+    intervals = []
+    for (_, row), (phase, side, gate) in zip(pairs, (
+            ("SET", "before", endpoints[0]), ("SET", "after", endpoints[1]),
+            ("RESTORE", "before", endpoints[2]), ("RESTORE", "after", endpoints[3]))):
+        require(row.group(2, 3) == (phase, side), "pair identity")
+        require(row[6] == row[7], "unstable gate pair")
+        require(struct.unpack("<9I", bytes.fromhex(row[6])) ==
+                (baseline[0], gate, *baseline[2:]), "gate edge policy")
+        intervals.append(tuple(map(int, row.group(4, 5))))
+
+    for (_, row), before, after in zip(edges, intervals[::2], intervals[1::2]):
+        begin, store, end = map(int, row.group(3, 4, 5))
+        require(begin <= before[0] < before[1] <= store <= after[0] < after[1] <= end,
+                "ordered gate pairs and store")
+    return edges, pairs
 
 def report(counts):
     for phase, values in counts.items():
