@@ -1,5 +1,7 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+**Current execution handoff:** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
+
 ## Update: D73 physically observed, independent replay PASS — 2026-12-07 UTC
 
 Kernel c95c510c989b6018bc60100287aa27bb6bac1a99: default-off,
