@@ -2,6 +2,27 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D76 reference partial / D77 clock feasibility NO-GO — 2026-12-07 UTC
+
+D76 incremental IDF build and 4+6 parser groups PASS. Guarded pair
+20109c18=10003802/10003802 at 355423..355444 us, before enable
+355445 us; live pair same at 394995..395014 us after accepted beacon
+391896 us. Valid PHY/route/clock guards, one accepted beacon;
+second absent, strict D75/D76 comparison refused. No residual writes,
+no repeat without new discriminant. 1062 external beacons, zero
+monitor drops; candidate post-digest, original 16 MiB digest,
+original runtime, UART/monitor cleanup PASS. Exit 1/1 diagnostic
+refusal. 29/29 evidence files verified both hosts; independent replay
+D68C/route PASS, D75/D76 rejected.
+Archive 989c8e521bca8135081431956d9939455845a1385fed038b1a242f96424b9aed.
+Codex D77 audit rc=0: exact CLK1 differences FE_DAC21/BTBB17/BT_APB16;
+shared PHY bring-up/calibration, no verified active Wi-Fi RX-only
+requirement. NO-GO clocks or residual bit copy. No additional exact
+safe discriminator established; pursue source-backed lifecycle or
+physical clock/event observability, no speculative MMIO or tracking.
+[Report and source](../../experiments/s31-native-radio/wifi-rx-lifecycle-pre-promisc-d76.md).
+Kernel remains D75-B2, no native beacon or RFPLL lock, no upstream PR.
+
 ## Update: D75-B2 qualified scoped BB trial — 2026-12-07 UTC
 
 Kernel [9be0386b6a0b](https://github.com/gnfranco/linux/commit/9be0386b6a0b6a9f6425bf0584f366f9fd0ad1ec).
