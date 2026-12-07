@@ -1,0 +1,69 @@
+--- a/main/reference.c
++++ b/main/reference.c
+@@ -266,0 +267,14 @@
++static struct {
++    bool attempted, called, pre_ok, post_ok;
++    unsigned before, after;
++    int64_t begin_us, end_us;
++    uint32_t clk_pre, rst_pre, clk_post, rst_post, word;
++} bridge;
++
++/* Only the already exercised S31 MPDU/CFO word, one aligned load. */
++#define D74_MPDU_WORD 0x2010430c
++_Static_assert((D74_MPDU_WORD & 3) == 0, "aligned");
++static __attribute__((noinline)) uint32_t read_mpdu_word(void)
++{
++    return REG_READ(D74_MPDU_WORD);
++}
+@@ -289,0 +304,27 @@
++static bool bridge_guard(uint32_t *clock, uint32_t *reset)
++{
++    return mac_guard(clock, reset) && *clock == 0x0038e7ff && *reset == 0;
++}
++
++static bool observe_bridge_once(void)
++{
++    if (bridge.attempted)
++        return false;
++    bridge.attempted = true;
++    bridge.before = beacon_count();
++    bridge.pre_ok = bridge_guard(&bridge.clk_pre, &bridge.rst_pre);
++    bridge.begin_us = esp_timer_get_time();
++    if (bridge.before == 2 && bridge.pre_ok &&
++        bridge.begin_us < rx.deadline_us - 20000) {
++        bridge.called = true;
++        bridge.word = read_mpdu_word();
++    }
++    bridge.end_us = esp_timer_get_time();
++    bridge.post_ok = bridge_guard(&bridge.clk_post, &bridge.rst_post);
++    bridge.after = beacon_count();
++    return bridge.called && bridge.pre_ok && bridge.post_ok &&
++        bridge.before == 2 && bridge.after == 2 && bridge.word != UINT32_MAX &&
++        bridge.end_us >= bridge.begin_us && bridge.end_us - bridge.begin_us <= 1000 &&
++        bridge.end_us < rx.deadline_us - 20000;
++}
++
+@@ -308,0 +350,7 @@
++    if (slot == 1) {
++        if (observations[0].clk_pre != 0x0038e7ff ||
++            observations[0].clk_post != 0x0038e7ff ||
++            observations[0].rst_pre || observations[0].rst_post ||
++            !observe_bridge_once())
++            return;
++    }
+@@ -311 +359 @@
+-    s->pre_ok = mac_guard(&s->clk_pre, &s->rst_pre);
++    s->pre_ok = bridge_guard(&s->clk_pre, &s->rst_pre);
+@@ -319 +367 @@
+-    s->post_ok = mac_guard(&s->clk_post, &s->rst_post);
++    s->post_ok = bridge_guard(&s->clk_post, &s->rst_post);
+@@ -338,0 +387,9 @@
++    printf("D74BRIDGE attempted=%u called=%u pre=%u post=%u "
++           "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
++           "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
++           " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
++           " addr=2010430c word=%08" PRIx32 "\n",
++           bridge.attempted, bridge.called, bridge.pre_ok, bridge.post_ok,
++           bridge.begin_us, bridge.end_us, bridge.before, bridge.after,
++           bridge.clk_pre, bridge.rst_pre, bridge.clk_post, bridge.rst_post,
++           bridge.word);

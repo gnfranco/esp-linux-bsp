@@ -2,6 +2,36 @@
 
 **Baseline execution handoff (read with current D74-A checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D74-A S31 isolated MPDU word bridge — 2026-12-07 UTC
+
+One aligned raw 32-bit read 2010430c was allowed only inside
+the pinned ESP-IDF passive reference, bracketed by the validated
+SDK getter calls. Clock/reset/RF guards passed and low16 agreed:
+SDK A MPDU=2, raw word 0000006d (109), SDK B MPDU=109.
+8-us isolated load, B followed 14 us later; both ESP_OK SDK
+calls. Two accepted beacons, 51/51 PHY words valid. The second
+accepted beacon was too late for proof of a later validated
+callback within the unchanged 400ms window. Thus
+D74BRIDGE_INCONCLUSIVE (exit 2), not a physical PASS or proof
+of RX disturbance. No repeat or longer window; all original
+flash and runtime/UART/monitor restore checks passed.
+806 captured external beacons, zero kernel capture drops.
+Evidence SHA256 f39607628f794c452ce7cd697b2c5fb8cf1c1eb33609d3f807ba9ab42ef8c981,
+26/26 manifest entries verified on both devices; replay exit 2.
+[Raw bridge report](../../experiments/s31-native-radio/wifi-rx-observability-d74-raw-bridge.md).
+
+The conditional native readiness audit identified the worker
+hook after valid POST_RX and POST_WINDOW, guarded exclusive
+four-byte claim, runtime PREPARED generation, D73 clock/PMU/
+RF/route/lease/deadline guards and existing rollback reserves.
+Native CLK1 001be7ff and IDF 0038e7ff both have Wi-Fi APB/MAC bits
+9/10 but other clock bits/lifecycle differ. A flat pair could never
+prove no PHY detection without native statistics enable/behavior
+proof. The absence of post-load validated reception blocks the
+direct Linux trial; do not lower reference criterion. New source
+contract or discriminating qualified method required. No kernel
+changes, no native beacon, LOCK_UNKNOWN, no upstream PR.
+
 ## Update: D74-A dynamic MAC RX witness in pinned ESP-IDF — 2026-12-07 UTC
 
 After prior direct-read NO-GO, Codex identified the S31 SDK private
