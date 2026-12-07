@@ -5,7 +5,7 @@ kernel 3d87531ecb637ccb383c7c7fe49a6de1e84684f3. BSP parent
 6ebfec93857cbd5a3d9f0c9acbf399ecfae46852.
 Single discriminant: observe the S31 MAC MPDU statistic in the D73
 RX window, after D74-A passive IDF raw-first empirical qualification.
-No operational IDF, active scan, TX, association, probe or RFPLL writes.
+No operational IDF, active scan, deliberate TX, association, probe or RFPLL writes.
 ## Scope and implementation
 
 D74-B adds one optional experimental property
@@ -153,6 +153,39 @@ private evidence. No causal inference from elapsed time alone.
 No new live 20104308 read until whole-word access contract and
 guarded reference evidence qualify it. No speculative RF changes.
 Do not repeat a longer flat native test without a new discriminant.
+
+## Follow-up feasibility — no source-level RMW trace
+
+A second bounded Codex CLI read-only audit matched the exact
+D74-A ELF provenance and examined the S31 link map, public init
+source, and earlier counter audit. Log SHA256
+aab23b59616930ab4385285d3af5ccc346ad5473dabc4bb13590ba0f72191f11.
+
+- Linked startup route: wifi_hw_start -> ic_set_interrupt_handler
+  -> hal_init. The reviewed hal_init writes zero to 20104c00;
+  there is no proven 20104308[0] RMW on this path before the
+  first beacon. Undocumented ROM behavior remains unknown.
+- Linked stop route: wifi_hw_stop -> ic_clear_interrupt_handler
+  -> hal_deinit. Confirmed bit-0 RMW is internal to the proprietary
+  S31 library. The two statistics-clear functions are discarded
+  in this exact receiving ELF, so neither qualifies as an executed
+  pre-beacon source witness.
+- Public HAL/API does not expose the internal loaded or stored word.
+  A source-level trace of that RMW is NO-GO without modifying
+  proprietary code or introducing new MMIO. Do neither.
+- A RAM timeline of existing public init/start/promiscuous
+  enable/readback/disable/stop calls is low risk, but the prior
+  receiving raw-first timeline already covers the decisive RX window.
+  Repeating that experiment alone would not resolve counter state or
+  the native FLAT result.
+
+Therefore no subsequent physical test was launched. Further
+discriminating silicon-specific evidence is needed: identify a
+new, safe PHY/BB witness or an actually reached native-versus-IDF
+lifecycle boundary with observable state; do not assume undocumented
+bits enable RX. D74 remains verified diagnostic PASS, not Wi-Fi
+functional PASS. No edits to kernel/SDK, no build, no physical access
+in this follow-up audit.
 
 No upstream PR. No private captures, vendor binary/disassembly or
 network identities published.

@@ -26,6 +26,15 @@ receiving IDF (already-loaded/written values only, no speculative
 changes). Exact software sequence not an established enable/reset
 contract. Correlate lifecycle with decoded beacons; ROM paths not
 covered remain unknown. No repeat of D74 without new discriminant.
+Follow-up feasibility: NO-GO source-level trace of 20104308[0]:
+the confirmed RMW is internal to proprietary S31 libpp at stop, not
+proven before a beacon; both stats-clear functions discarded in exact
+D74-A ELF. Startup hal_init writes zero to 20104c00 only in reviewed
+path (ROM unknown). Public APIs do not expose loaded/written word.
+No new physical test; API timeline alone would repeat prior evidence.
+Seek a new safe S31 PHY/BB or reached lifecycle witness before
+changing Linux. Audit SHA256
+aab23b59616930ab4385285d3af5ccc346ad5473dabc4bb13590ba0f72191f11.
 No upstream PR.
 
 ## Update: D74-A raw-first MPDU witness physically PASS — 2026-12-07 UTC
