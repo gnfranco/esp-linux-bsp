@@ -19,6 +19,8 @@ prefix = r"""
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef int64_t ktime_t;
+typedef int64_t s64;
+typedef uint64_t u64;
 #define __iomem
 #define noinline
 #define BIT(n) (1U << (n))

@@ -1,6 +1,32 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
-**Baseline execution handoff (read with current D74-A checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
+**Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
+
+## Update: D74-B native guarded observation physically PASS — 2026-12-07 UTC
+
+Kernel 3d87531ecb637ccb383c7c7fe49a6de1e84684f3.
+D74 observer default-off, only D73 opt-in, two aligned reads
+2010430c after valid POST_RX/POST_WINDOW, no new config writes.
+Both valid: word 00000000 low16=0, guard pre/post=1.
+D74_MPDU_OBSERVER_DIAGNOSTIC_PASS MAC_STAT=FLAT early=0 late=0
+interpretation=INCONCLUSIVE. D73 PASS, 120 legacy model markers + 2
+D74, 36 fault scenarios, parser tests, checkpatch and RV32 XIP PASS.
+Hold 200000 us, elapsed 920059 us, DMA controls/buffers unchanged,
+no decoded native frame, LOCK_UNKNOWN. 2111 external beacons, zero
+monitor drops. Full original restore/runtime/UART/monitor PASS,
+exit 0/0; evidence SHA256
+8ba03402fa9e009599cbcf455850932c50078cb5dc6b98b21212589532ee18d0,
+27/27 entries verified both hosts and independent replay PASS.
+[Native report](../../experiments/s31-native-radio/wifi-runtime-worker-mpdu-observe-d74.md).
+
+Postmortem: NO-GO new MMIO probe, no inference of absent PHY RX from
+flat count, no proven BB witness. GO audit feasible tracing of
+existing S31 lifecycle operations at 20104308[0]/20104c00[16] in
+receiving IDF (already-loaded/written values only, no speculative
+changes). Exact software sequence not an established enable/reset
+contract. Correlate lifecycle with decoded beacons; ROM paths not
+covered remain unknown. No repeat of D74 without new discriminant.
+No upstream PR.
 
 ## Update: D74-A raw-first MPDU witness physically PASS — 2026-12-07 UTC
 

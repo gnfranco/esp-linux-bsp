@@ -62,6 +62,7 @@ typedef unsigned dma_addr_t;
 #define ktime_add_ms(a,b) ((a)+(b)*1000000LL)
 #define ktime_add_us(a,b) ((a)+(b)*1000LL)
 #define ktime_us_delta(a,b) (((a)-(b))/1000)
+#define ktime_sub(a,b) ((a)-(b))
 static ktime_t now, hold_start;
 enum {
     COEX_OK = 8, COEX_NO_SNAPSHOT, COEX_NO_SNIFFER, COEX_NO_RELEASE,
@@ -223,6 +224,7 @@ struct s31_prepared_bench {
     struct s31_prepared_journal journal;
     bool worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
+    bool worker_mac_on_rx_d74;
     u32 d72_check_gate;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;

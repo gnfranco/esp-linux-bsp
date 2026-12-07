@@ -27,6 +27,14 @@ prefix = r"""
 #include <string.h>
 typedef uint32_t u32;
 typedef int64_t ktime_t;
+typedef int64_t s64;
+typedef uint64_t u64;
+#define __iomem
+#define S31_RX_PHY_LPCON_CLK 10
+struct runtime {
+    u64 deadline_ms;
+    struct { struct { struct { u64 generation; } live; } lease; } session;
+};
 #define BIT(n) (1u << (n))
 #define GENMASK(h, l) ((UINT32_MAX >> (31 - (h))) & (UINT32_MAX << (l)))
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -43,6 +51,8 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
+    bool worker_mac_on_rx_d74;
+    struct runtime *runtime;
     u32 d72_check_gate;
     void *lp;
 };
@@ -55,9 +65,13 @@ struct s31_rc_trial {
     unsigned reserve;
 };
 static u32 lp[32], pmu[64], fe[576], aon[2], control;
+static u32 stat_word, clk1, reset0, reset1;
+static unsigned stat_reads;
+static bool lose_post_guard, stall_read, prepared_lease;
+static struct runtime runtime;
 static struct s31_icg_bench bench = { aon, pmu, fe };
 static struct s31_prepared_bench prepared = {
-    .b = &bench, .journal.expected = {0x66660000}, .lp = lp,
+    .b = &bench, .runtime = &runtime, .journal.expected = {0x66660000}, .lp = lp,
 };
 static struct joint joint = {{0x0005b000}, {&control}};
 static struct s31_rc_trial rc = { &prepared, &joint, NULL, 4000, 40 };
@@ -69,13 +83,20 @@ static unsigned gate_policy_checks, fail_gate_policy, nested_checks, gate_writes
 
 static ktime_t ktime_get(void) { return ++now; }
 static ktime_t ktime_add_ms(ktime_t t, unsigned ms) { return t + ms; }
+static ktime_t ktime_sub(ktime_t a, ktime_t b) { return a - b; }
+static u64 s31_runtime_now_ms(struct s31_prepared_bench *p)
+{
+    assert(p == &prepared);
+    return now;
+}
 static bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 static int s31_prepared_check_hw(struct s31_prepared_journal *j);
 static int s31_runtime_clock_check(struct s31_prepared_journal *j);
 static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *trial)
 {
-    assert(trial == &rc && bench_locked);
-    return owner && now < trial->deadline && now + trial->reserve < outer;
+    assert(trial->p == &prepared && bench_locked);
+    return owner && prepared_lease && clk1 == 0x001be7ff && !reset0 && !reset1 &&
+           now < trial->deadline && now + trial->reserve < outer;
 }
 static int s31_runtime_clock_grant(struct s31_prepared_bench *p)
 {
@@ -91,14 +112,14 @@ static int s31_prepared_check_policy(struct s31_prepared_journal *j, u32 gate)
 }
 static bool s31_rx_lp_route_guard(struct s31_rc_trial *trial, u32 expected_fe)
 {
-    assert(trial == &rc && expected_fe == 0x4080c850);
+    assert(trial->p == &prepared && expected_fe == 0x4080c850);
     ++guards;
     if (prepared.journal.check != s31_runtime_clock_check) {
         ++nested_checks;
         if (!prepared.journal.check(&prepared.journal))
             return false;
     }
-    return owner && now < trial->deadline && guards != fail_guard;
+    return s31_worker_mac_on_rx_live(trial) && guards != fail_guard;
 }
 static int s31_runtime_clock_check(struct s31_prepared_journal *j)
 {
@@ -118,6 +139,14 @@ static bool s31_worker_bias_time_check(struct s31_prepared_bench *p, unsigned ma
 static u32 readl(void *reg)
 {
     assert(owner);
+    if (reg == &stat_word) {
+        ++stat_reads;
+        if (lose_post_guard)
+            owner = false;
+        if (stall_read)
+            now += 250;
+        return stat_word;
+    }
     return *(u32 *)reg ^ (++reads == drift_read);
 }
 static int regmap_read(void *map, unsigned offset, u32 *out)
@@ -163,9 +192,15 @@ static void reset(void)
     aon[1] = 0;
     pmu[0xd0 / 4] = 0x40000000;
     fe[0x890 / 4] = 0x4080c850;
-    control = 0x0005b000;
+    control = joint.expected[0] = 0x0005b000;
     rc.deadline = outer = 4000;
     now = guards = reads = writes = 0;
+    stat_reads = reset0 = reset1 = 0;
+    clk1 = 0x001be7ff;
+    runtime.deadline_ms = 4000;
+    runtime.session.lease.live.generation = 1;
+    prepared_lease = true;
+    prepared.worker_mac_on_rx_d74 = lose_post_guard = stall_read = false;
     fail_guard = fail_prepared = fail_power = fail_aon = drop_write = drift_read = 0;
     owner = bench_locked = true;
     gate_policy_checks = fail_gate_policy = nested_checks = gate_writes = 0;
@@ -391,8 +426,99 @@ static void test_d73(void)
     puts("D73_COEX_ON_WIFIPWR_FAULT_MODEL_PASS");
 }
 
+static void test_d74(void)
+{
+    for (unsigned i = 0; i < 36; i++) {
+        bool early_ok = !i || i >= 32;
+        struct s31_rx_phy_snapshot active = {
+            .valid = GENMASK(16, 0), .reason = "ok", .lp_root_valid = true,
+            .words = {[S31_RX_PHY_LPCON_CLK] = 7},
+            .lp_route_valid = true, .lp_route = 1,
+            .d71 = {.valid = true, .words = {{.route = 1, .force = 4, .gate = 7}}},
+            .timg = {.valid = true},
+        };
+        struct s31_d74_observer observer = {.reg = &stat_word, .generation = 1};
+
+        start_d73();
+        assert(!enable_coex());
+        unsigned baseline_writes = writes;
+        prepared.worker_mac_on_rx_d74 = true;
+        control = joint.expected[0] = 0x8005b000;
+        stat_word = 0x12340006;
+        switch (i) {
+        case 0: break;
+        case 1: prepared.worker_mac_on_rx_d74 = false; break;
+        case 2: observer.reg = NULL; observer.map_reason = "claim"; break;
+        case 3: observer.reg = NULL; observer.map_reason = "map"; break;
+        case 4: runtime.session.lease.live.generation++; break;
+        case 5: prepared_lease = false; break;
+        case 6: prepared.mac_rx_wifipwr_on = false; break;
+        case 7: prepared.mac_rx_d73_coex_on = false; break;
+        case 8: prepared.d73_uncertain = true; break;
+        case 9: clk1 = 0x0038e7ff; break;
+        case 10: reset0 = 1; break;
+        case 11: reset1 = 1; break;
+        case 12: fail_power = guards + 1; break;
+        case 13: lp[3] = 0; break;
+        case 14: lp[6] = 5; break;
+        case 15: lp[7] = 8; break;
+        case 16: lp[8] ^= 1; break;
+        case 17: aon[0] ^= 1; break;
+        case 18: aon[1] = 1; break;
+        case 19: pmu[0xd0 / 4] ^= 1; break;
+        case 20: fe[0x890 / 4] ^= 1; break;
+        case 21: control ^= BIT(31); break;
+        case 22: pre.timg.changed = false; break;
+        case 23: active.valid ^= 1; break;
+        case 24: active.lp_route_valid = false; break;
+        case 25: active.reason = "guard"; break;
+        case 26: rc.deadline = now + 2202; break;
+        case 27: outer = now + rc.reserve + 2202; break;
+        case 28: owner = false; break;
+        case 29: stat_word = UINT32_MAX; break;
+        case 30: lose_post_guard = true; break;
+        case 31: stall_read = true; break;
+        }
+        s31_d74_observe(&rc, &observer, &pre, &active, true);
+        assert(!observer.samples[1].attempted && !stat_reads);
+        s31_d74_observe(&rc, &observer, &pre, &active, false);
+        assert(observer.samples[0].attempted == (i != 1));
+        assert(observer.samples[0].read == (early_ok || i >= 29));
+        assert(observer.samples[0].valid == early_ok);
+        if (i == 2 || i == 3)
+            assert(observer.samples[0].reason == observer.map_reason);
+
+        unsigned before_retry = stat_reads;
+        s31_d74_observe(&rc, &observer, &pre, &active, false);
+        assert(stat_reads == before_retry);
+        stat_word = 33;
+        switch (i) {
+        case 32: runtime.session.lease.live.generation++; break;
+        case 33: active.d71.valid = false; break;
+        case 34: rc.deadline = now + 1126; break;
+        case 35: outer = now + rc.reserve + 1126; break;
+        }
+        s31_d74_observe(&rc, &observer, &pre, &active, true);
+        s31_d74_observe(&rc, &observer, &pre, &active, true);
+        assert(observer.samples[1].attempted == early_ok);
+        assert(observer.samples[1].valid == !i && stat_reads == before_retry + !i);
+        assert(writes == baseline_writes);
+        if (!i) {
+            assert(observer.samples[0].word == 0x12340006 && observer.samples[1].word == 33);
+            assert(observer.samples[0].pre_guard && observer.samples[0].post_guard);
+        }
+        if (!i || i == 29) {
+            control = joint.expected[0] = 0x0005b000;
+            assert(!inverse_coex(true, true) && !inverse_gate(true, true));
+            assert(!transition(false, false) && writes == baseline_writes + 3);
+        }
+    }
+    puts("D74_MPDU_OBSERVER_FAULT_MODEL_PASS");
+}
+
 int main(void)
 {
+    test_d74();
     reset();
     assert(!transition(true, false) && set.verified && lp[3] == 1 && writes == 1);
     assert(!s31_d71_can_inverse(&set, &restore, true, false));
@@ -487,7 +613,8 @@ code = (
     + section("static int s31_prepared_check_hw(", "/* The write journal remains")
     + section("#define S31_LP_AON_ROOT_CLK_CONF", "struct s31_mac_rx_window {")
     + section("static bool s31_d71_live(", "static void s31_rx_lp_route_capture(")
-    + section("static bool s31_d71_sample(", "static void s31_d71_report_edge(")
+    + section("static bool s31_d71_sample(", "static void s31_d74_report(")
+    + section("static bool s31_d71_can_inverse(", "static void s31_d71_report_edge(")
     + tests
 )
 with tempfile.TemporaryDirectory(prefix="s31-d71-") as directory:

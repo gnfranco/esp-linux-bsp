@@ -20,6 +20,9 @@ prefix = r"""
 #include <string.h>
 typedef uint32_t u32;
 typedef int64_t ktime_t;
+typedef int64_t s64;
+typedef uint64_t u64;
+#define __iomem
 #define U32_MAX UINT32_MAX
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define S31_RX_PHY_WORDS 17
