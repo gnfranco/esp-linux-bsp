@@ -2,6 +2,26 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D75-B1 guarded native SET, fail-stop — 2026-12-07 UTC
+
+Exact BB_CFG 0/0 → 2/2 readback on physical S31; post-SET
+guard refused, MAC RX never enabled, MPDU never read.
+RESTORE guard refused before store; reset-required pinned fail-stop.
+D71/72/73 SET verified. 1806 external beacons, zero monitor drops.
+Full original 16 MiB digest, runtime, UART and monitor restored,
+exit 1/1 for diagnostic refusal (not restore failure). 27/27
+manifest entries verified both hosts; independent fail-stop replay.
+Evidence SHA256 bcb85f192c18bd8029a261d184103cc4953b70c5babdb2506f2ae83510079d9e.
+Full 124 software markers passed but transitive D75 guard path
+not tested. Read-only Codex audit found legacy double-zero predicates
+in PBUS context and direct/indirect frequency checks in nested RX
+guard. D75-B2 must propagate exact scoped endpoint through the
+entire call chain, keeping all legacy zero and analog/TX/lease
+guards. Integration model must exercise real nested functions.
+B1 code remains unpublished/unqualified, private checkpoint retained.
+[Report](../../experiments/s31-native-radio/wifi-rx-default-mode-d75.md).
+No native beacon, LOCK_UNKNOWN, no upstream PR.
+
 ## Update: D75-A receiving reference confirms default RX mode — 2026-12-07 UTC
 
 D75_REFERENCE_PASS WIFI_BB_CFG=0x10003802 BIT1=SET LOCK_UNKNOWN.

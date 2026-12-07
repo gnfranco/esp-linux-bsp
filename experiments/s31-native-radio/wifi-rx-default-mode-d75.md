@@ -126,3 +126,81 @@ before BB restore, then D73/D72/D71/FE/policy inverses. Preserve strict
 zero checks outside that scope, including the other pre-RX paths.
 No speculative analog changes. Require software QA and physical
 rollback before a D75-B qualification claim.
+
+## D75-B1 — native SET observed, legacy nested guard fail-stop
+
+**FAIL (no RX window reached), not a rejection of the RX-mode hypothesis.**
+No code from B1 is published as qualified. The D74 kernel baseline
+remains the published kernel. The tested D75 profile is default-off,
+single property on D74 DTB. It changes only bit 1 of BB_CFG, with paired
+exact endpoints, MAC disabled before the planned inverse, and no new
+analog configuration or deliberate TX. PRE PHY/TIMG0 retained;
+POST snapshots and early MPDU omitted only for D75 to preserve the 4 s
+local deadline. Optional POST_WINDOW MPDU has its own 125 ms cutoff;
+reservation refusal is inconclusive. SET deadline 350 ms, combined
+DISABLE/RESTORE 500 ms, downstream inverse reserve 1000 ms.
+
+Software QA: both Codex implementation calls timed out (124); inspected
+and extended the actual patch; complete optimized + ASan/UBSan models,
+122 D74 markers retained + 2 D75 = 124; D75 extracted edge model in
+both modes and parser positive/negative cases; legacy D68 test mock
+adapted for default-off new scope, all focused tests, diff --check,
+strict checkpatch 0 errors/0 warnings/0 checks. These did not cover
+the complete transitive legacy-zero path in the D75 scenario (below).
+Initial incremental XIP link encountered binutils 2.42 relaxation of
+a CALL_PLT to R_RISCV_RVC_JUMP in kernel/ptrace.o; build-only
+`CFLAGS_ptrace.o=-mno-relax` disabled relaxation in kernel/ptrace.o
+and arch/riscv/kernel/ptrace.o, no source changes to either. XIP
+recompiled successfully, driver patch hash verified before/after.
+XIP SHA256 3e00a80d7aa23d6971ad8e9a329577a64abe1bf45834d52cc42f6878cc25c20d.
+D75 DTB adds exactly one property. Delta SHA256
+01c8c99f3ea3560e9d77c15291774cd1922ee9980bea183db8c346197c76b164,
+package 3267667028abe179466d3e067cbb6f36afd42f775af79667589021c207383115.
+Candidate whole flash d6ed6108871375f3a7daf21c477ba4ce1a67fed633aa21d4c378fcc6e4c2b9ef.
+
+Physical evidence (W510 D75-B1):
+- Original digest and all spans verified before programming; candidate
+  full digest PASS. Admission 3033798 us local, 37133 ms session;
+  4 s local limit retained. D71/72/73 SET edges verified.
+- D75 SET exact 0/0 before, one store, 2/2 after. SET 53880.687 us;
+  guard refused, not verified; post-pair time 300.250 us.
+- MAC enable store 0; DISABLE not reached; MPDU attempted/read/valid
+  all 0. No RX window (elapsed 0), no inference from DMA.
+- RESTORE discovered 2/2 but guard refused before any inverse store
+  (879.250 us), no downstream inverse stores. Reset required, pinned
+  fail-stop (no retry). Terminal worker refused as designed.
+- 1806 external beacons, zero monitor drops; original full 16 MiB
+  digest 552cbe46d4cba1382fda72bda243d79f3428644e34e48b47f6a0e9d9f34e2494
+  verified after restoring all modified spans; original runtime,
+  kernel fault screen, UART_FREE and monitor deletion PASS.
+  Exit 1/1 reflects the trial refusal, not failed flash restore.
+- Private evidence SHA256
+  bcb85f192c18bd8029a261d184103cc4953b70c5babdb2506f2ae83510079d9e,
+  27/27 manifest entries independently verified on both hosts;
+  D75_B1_FAIL_STOP_REPLAY_PASS RX_NOT_REACHED MPDU_NOT_READ.
+  W510 qualification-20261204/d75-native-rx-mode; Linvora
+  wifi-first-20261127/d75-lifecycle/native-impl/evidence.
+  B1 tested source patch and image retained privately in b1-checkpoint.
+
+Codex directed read-only postmortem confirmed a deterministic software
+guard inconsistency: s31_d75_guard → s31_d71_read →
+s31_d71_live → s31_rx_lp_route_guard → s31_worker_mac_rx_window_active →
+s31_worker_rc_check → s31_worker_tsens_measure_check →
+s31_worker_master_check → s31_worker_powered_reg4_check →
+s31_worker_pbus_context requires SYS+0x18 zero twice; master also
+calls s31_worker_freq_check, with the same literal zero requirement.
+The powered REG4 RF/bias/FE/clock chain reaches freq_check indirectly
+as well. The first failure is thus expected on a valid 2/2 read;
+B1 cannot identify additional hardware effects. The focused edge model
+mocked the transitive guard, so neither it nor the old profile
+regression could expose this missing context. No proof of RF lock,
+PHY detection, or native frame. Do not repeat B1.
+
+D75-B2: thread the existing scoped RC context/edge-local exact pair
+through every reachable nested read guard. All non-D75 calls and
+PBUS writes must retain original zero checks, no mask broadening or
+global policy changes. Add a real-extracted transitive model; ensure
+mutation of either legacy-zero check causes failure; preserve
+original guard ordering, deadline, ownership and TX isolation,
+fail-stop and exact inverse. Rebuild and qualify only after software
+QA. Codex CLI correction begun; no bench modification until QA.
