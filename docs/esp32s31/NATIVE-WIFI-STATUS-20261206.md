@@ -1,5 +1,49 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+
+## Update: D71 complete on silicon — 2026-12-07 UTC
+
+Kernel feeed99e0807904a3078a43702073a485a756fc6: isolated
+default-off WIFIPWR RC_SLOW source selector, bit 0 at 2010f00c,
+exact full endpoints 0 -> 1 -> 0. Gate/force/map remain
+00000004/00000004/66660000. Seven paired readbacks stable,
+MAC RX disabled at both stores and verified inverse before FE
+restore. 15/15 valid periodic TIMG0 results with fresh movement
+within PRE (263/262/262/263/263); POST_RX 263/263/263/263/263;
+POST_WINDOW 264/263/263/263/263. 51/51 D68 reads valid,
+LOCK_UNKNOWN. D71_ROUTE_DIAGNOSTIC_PASS RC_SLOW=LIVE_OBSERVED_WITHIN_PRE.
+Requested 200000 us, elapsed 716426 us. Zero DMA descriptor or
+buffer changes; no frame evidence. This qualifies route selection,
+not WIFIPWR clock delivery.
+
+First identical-candidate attempt stopped in preexisting SAR2/XTAL
+inverse before D71; inter-marker 422.426 ms vs 400 ms local budget,
+exact predicate unproven. Refusal diagnostic absent due to retained
+root device lacking the original DT node. Full restore and UART
+PASS, 1557 RF beacons, zero drops; evidence SHA
+38aacd6c25969a73cc086354e0aa8b29360661cd555599d07d06d3ab789ac5ec.
+One bounded repeat with same candidate and unchanged deadlines
+completed D71. 1907 independent channel-7 beacons, no drops.
+RESTORE_FULL_16MIB_DIGEST_PASS, RESTORED_RUNTIME_PASS, UART_FREE,
+FINAL_STATUS=0. Evidence archive SHA
+35a4ea72e0b97a24eab619fbaf5ff92a2213485abe57fe692fff3c0ca0859c6d;
+both manifest sets 27/27 and final independent parser reverified
+Linvora. 116 regression markers, optimized/sanitized focused
+tests, strict checkpatch and RV32 XIP build PASS.
+[D71 report](../../experiments/s31-native-radio/wifi-runtime-worker-wifipwr-route-d71.md).
+
+**Next D72:** test only WIFIPWR gate bit 0 using qualified route
+control: route 0 -> 1 while gate 4, then gate 4 -> 5 with COEX
+off, unchanged force/map and independent guards. RX disable
+verified before gate 5 -> 4, then route 1 -> 0. Keep PREPARED
+policy exact, independently owned gate lease. No speculative RF
+writes; no RFPLL-lock or clock-delivery claim from readback.
+No native beacon yet. Correct the failure-only DT diagnostic
+separately without new MMIO or relaxed deadlines if needed.
+All builds and software QA on Linvora-dev, W510 bench only.
+No upstream PR.
+
+
 ## Update: D70-B2 complete on silicon — 2026-12-07 UTC
 
 Kernel 1f29a141523a9f9c5cbaad467741c77c5c4592df: default-off,

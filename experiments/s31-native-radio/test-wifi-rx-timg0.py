@@ -39,6 +39,7 @@ static unsigned guards, lose_guard, timg_reads, reads, result_reads, timeout_rea
 static unsigned drift_config_at, drift_clock_at, timeout_at, expire_at, rdy_at;
 static u32 results[5];
 static ktime_t now;
+static u32 expected_route;
 
 static ktime_t ktime_get(void) { return ++now; }
 static void udelay(unsigned usec) { assert(usec == 8); }
@@ -118,7 +119,7 @@ static void check(bool on, bool root, const char *reason, unsigned samples, bool
     memcpy(before, timer, sizeof(timer));
     guards = reads = timg_reads = result_reads = timeout_reads = 0;
     now = 0;
-    s31_rx_timg_capture(&rc, &s, 7);
+    s31_rx_timg_capture(&rc, &s, 7, expected_route);
     assert(reason ? s.timg.reason && !strcmp(s.timg.reason, reason) : !s.timg.reason);
     assert(s.timg.valid == (reason && !strcmp(reason, "ok")));
     assert(s.timg.changed == changed);
@@ -143,6 +144,11 @@ int main(void)
     check(true, true, "ok", 5, false);
     results[4] = 0x8201;
     check(true, true, "ok", 5, true);
+    lp[0x0c / 4] = 1;
+    check(true, true, "lp-config", 0, false);
+    expected_route = 1;
+    check(true, true, "ok", 5, true);
+    lp[0x0c / 4] = expected_route = 0;
     for (unsigned i = 0; i < 6; i++) {
         static const u32 invalid[] = {0x8200, 1, 0x8203, (181 << 7) | 1,
                                      (501 << 7) | 1, UINT32_MAX};

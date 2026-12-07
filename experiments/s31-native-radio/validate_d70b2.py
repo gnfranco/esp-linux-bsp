@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import struct
 
-from validate_d70 import PHASE, PHASES, ROOT, ROOT_TAG, records, validate_root
+from validate_d70 import PHASE, PHASES, ROOT, ROOT_TAG, records, _validate_root
 
 TAG = "S31_RX_TIMG0 "
 WORD_VECTOR = r"([0-9a-f]{8}(?:/[0-9a-f]{8}){4})"
@@ -25,7 +25,11 @@ RECORD = re.compile(
 
 
 def validate(log, base):
-    if validate_root(log, base) != ((0x04000000, 0, 0x40000000),) * len(PHASES):
+    return _validate(log, base, expected_routes=(0, 0, 0))
+
+
+def _validate(log, base, *, expected_routes):
+    if _validate_root(log, base, expected_routes=expected_routes) != ((0x04000000, 0, 0x40000000),) * len(PHASES):
         raise RuntimeError("D70-B2 LP root configuration mismatch")
     rows = records(log, TAG, RECORD)
     if len(rows) != len(PHASES) or any(row is None for _, row in rows):

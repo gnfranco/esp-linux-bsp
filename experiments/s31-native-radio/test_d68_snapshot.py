@@ -50,10 +50,13 @@ typedef unsigned dma_addr_t;
 #define S31_RX_AGC_DISABLE BIT(29)
 #define S31_MAC_ON_RX_WINDOW_MS 4000
 #define S31_MAC_RX_WINDOW_US 200000
+#define S31_D71_INVERSE_RESERVE_MS 500
+#define S31_PREP_LP 0
 #define EIO 5
 #define dma_wmb() ((void)0)
 #define min(a,b) ((a)<(b)?(a):(b))
 #define ktime_before(a,b) ((a)<(b))
+#define ktime_add_ms(a,b) ((a)+(b)*1000000LL)
 #define ktime_add_us(a,b) ((a)+(b)*1000LL)
 #define ktime_us_delta(a,b) (((a)-(b))/1000)
 static ktime_t now, hold_start;
@@ -197,7 +200,7 @@ static void dev_info(void *dev, const char *fmt, ...)
 struct runtime {
     struct { struct { struct { unsigned long long generation; } live; } lease; } session;
 };
-struct s31_icg_bench { void *pmu, *ana, *rx_agc, *lp_aon, *hp, *timg0, *timg_tee, *timg_pms_self, *timg_pms_timer; };
+struct s31_icg_bench { void *pmu, *ana, *fe, *rx_agc, *lp_aon, *hp, *timg0, *timg_tee, *timg_pms_self, *timg_pms_timer; };
 static void udelay(unsigned usec) { (void)usec; assert(!"unexpected TIMG0 delay"); }
 static int regmap_read(void *map, unsigned offset, u32 *word)
 {
@@ -211,7 +214,8 @@ struct s31_prepared_bench {
     void *sys, *lp, *dev;
     bool worker_mac_on_rx_phy_snapshot, worker_mac_on_rx_sniffer, worker_mac_on_rx_release;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
-    bool worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root;
+    bool worker_mac_on_rx_lp_route, worker_mac_on_rx_lp_root, worker_mac_on_rx_d71;
+    struct { u32 expected[1]; } journal;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
 };
@@ -236,6 +240,12 @@ struct s31_rc_trial {
 """.replace("typedef int64_t ktime_t;", "typedef int64_t ktime_t;\ntypedef uint64_t u64;")
 
 stubs = r"""
+static bool s31_runtime_clock_check(void *j)
+{
+    (void)j;
+    assert(!"unexpected D71 guard");
+    return false;
+}
 static bool s31_worker_bias_time_check(struct s31_prepared_bench *p, u64 reserve, bool report)
 {
     (void)p; (void)reserve; (void)report;

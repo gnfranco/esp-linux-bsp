@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+/* Apply after wifi-runtime-worker-timg0-d70b2.dtso. */
+&{/wifi-irq} {
+	esp,phy-mac-on-rx-wifipwr-route-trial;
+};

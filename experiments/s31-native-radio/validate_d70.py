@@ -65,9 +65,13 @@ def validate_native(log, base):
 
 
 def validate_root(log, base):
+    return _validate_root(log, base, expected_routes=(0, 0, 0))
+
+
+def _validate_root(log, base, *, expected_routes):
     routes, _ = validate_native(log, base)
-    if any(routes):
-        raise RuntimeError("D70-B requires native route zero in all phases")
+    if routes != expected_routes:
+        raise RuntimeError("Unexpected native route endpoints")
     roots = records(log, ROOT_TAG, ROOT)
     if len(roots) != len(PHASES) or any(row is None for _, row in roots):
         raise RuntimeError("D70-B missing or invalid LP root record")
