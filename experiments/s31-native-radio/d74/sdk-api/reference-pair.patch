@@ -1,0 +1,96 @@
+--- a/main/reference.c
++++ b/main/reference.c
+@@ -161,0 +162 @@
++    int64_t beacon_us[3];
+@@ -217,0 +219,2 @@
++            if (rx.count[BEACON] <= 3)
++                rx.beacon_us[rx.count[BEACON] - 1] = now;
+@@ -249 +252 @@
+-static struct {
++typedef struct {
+@@ -261 +264,3 @@
+-} observation;
++} observation_t;
++
++static observation_t observations[2];
+@@ -285 +290 @@
+-static void observe_once(void)
++static bool observation_ok(const observation_t *s, unsigned expected)
+@@ -287 +292,14 @@
+-    if (observation.attempted || !beacon_count() ||
++    return s->attempted && s->called && s->pre_ok && s->post_ok &&
++        s->status == ESP_OK && s->before == expected && s->after == expected &&
++        s->end_us >= s->begin_us && s->end_us - s->begin_us <= 1000 &&
++        s->end_us < rx.deadline_us;
++}
++
++static void observe_pair(void)
++{
++    unsigned slot = observations[0].attempted ? 1 : 0;
++    observation_t *s = &observations[slot];
++    unsigned expected = slot + 1;
++    if (s->attempted ||
++        (slot == 1 && !observation_ok(&observations[0], 1)) ||
++        beacon_count() != expected ||
+@@ -291,7 +309,8 @@
+-    observation.attempted = true;
+-    observation.before = beacon_count();
+-    observation.pre_ok = mac_guard(&observation.clk_pre, &observation.rst_pre);
+-    observation.begin_us = esp_timer_get_time();
+-    if (observation.pre_ok && observation.begin_us < rx.deadline_us - 20000) {
+-        observation.called = true;
+-        observation.status = esp_test_get_hw_rx_statistics(&observation.hw);
++    s->attempted = true;
++    s->before = beacon_count();
++    s->pre_ok = mac_guard(&s->clk_pre, &s->rst_pre);
++    s->begin_us = esp_timer_get_time();
++    if (s->before == expected && s->pre_ok &&
++        s->begin_us < rx.deadline_us - 20000) {
++        s->called = true;
++        s->status = esp_test_get_hw_rx_statistics(&s->hw);
+@@ -299,3 +318,3 @@
+-    observation.end_us = esp_timer_get_time();
+-    observation.post_ok = mac_guard(&observation.clk_post, &observation.rst_post);
+-    observation.after = beacon_count();
++    s->end_us = esp_timer_get_time();
++    s->post_ok = mac_guard(&s->clk_post, &s->rst_post);
++    s->after = beacon_count();
+@@ -304 +323 @@
+-static void print_observation(void)
++static void print_observations(void)
+@@ -306,12 +325,17 @@
+-    const esp_test_hw_rx_statistics_t *hw = &observation.hw;
+-    printf("D74API attempted=%u called=%u pre=%u post=%u status=%d "
+-           "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
+-           "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
+-           " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
+-           " mpdu=%u end=%u data=%u agc=%u brx=%u nrx=%u\n",
+-           observation.attempted, observation.called, observation.pre_ok,
+-           observation.post_ok, observation.status, observation.begin_us,
+-           observation.end_us, observation.before, observation.after,
+-           observation.clk_pre, observation.rst_pre, observation.clk_post,
+-           observation.rst_post, hw->rx_mpdu, hw->rx_end_cnt, hw->rx_datasuc,
+-           hw->brx_err_agc, hw->brx_err, hw->nrx_err);
++    for (unsigned index = 0; index < 2; ++index) {
++        const observation_t *s = &observations[index];
++        const esp_test_hw_rx_statistics_t *hw = &s->hw;
++        printf("D74PAIR index=%u attempted=%u called=%u pre=%u post=%u status=%d "
++               "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
++               "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
++               " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
++               " mpdu=%u end=%u data=%u agc=%u brx=%u nrx=%u\n",
++               index, s->attempted, s->called, s->pre_ok, s->post_ok,
++               s->status, s->begin_us, s->end_us, s->before, s->after,
++               s->clk_pre, s->rst_pre, s->clk_post, s->rst_post,
++               hw->rx_mpdu, hw->rx_end_cnt, hw->rx_datasuc, hw->brx_err_agc,
++               hw->brx_err, hw->nrx_err);
++    }
++    printf("D74PAIR_BEACONS first=%" PRId64 " second=%" PRId64
++           " third=%" PRId64 "\n", rx.beacon_us[0], rx.beacon_us[1],
++           rx.beacon_us[2]);
+@@ -375 +399 @@
+-        observe_once();
++        observe_pair();
+@@ -425 +449 @@
+-    print_observation();
++    print_observations();

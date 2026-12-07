@@ -2,6 +2,32 @@
 
 **Baseline execution handoff (read with current D74-A checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D74-A dynamic MAC RX witness in pinned ESP-IDF — 2026-12-07 UTC
+
+After prior direct-read NO-GO, Codex identified the S31 SDK private
+statistics getter as a narrower reference-only path. One guarded
+getter between two validated beacons (35 us, MPDU 121, RX_END 112)
+passed; 815 monitor beacons, zero drops; evidence SHA256
+b35979c646b40049e35f0620358bcbc28c1eeaf5c6a6e9752f75eab49a7a9a92.
+Then one bounded two-getter trial: four validated beacons, 43 and
+7 us calls, MPDU/RX_END both 6 -> 25; RX_DATASUC 4 -> 12.
+D74PAIR_LIVE_MAC_STAT_CHANGE_PASS fields=mpdu,end, 886 monitor
+beacons, zero drops. Both completed full original 16 MiB rollback
+and runtime/UART/monitor checks. Each archive 26/26 manifest
+entries verified independently. Pair SHA256
+433a1badc1a3e7bef7e6c8a3e47d5a203e4d43c3f34efd226c2146762d6a37d2.
+Same 400 ms reference window, no stats enable/clear, no added MMIO
+configuration writes, native kernel and Linux window unchanged.
+[Single-call report](../../experiments/s31-native-radio/wifi-rx-observability-d74-sdk-api.md);
+[pair report](../../experiments/s31-native-radio/wifi-rx-observability-d74-sdk-pair.md).
+
+This is dynamic MAC statistics evidence, not a BB-preamble or
+RFPLL lock proof. A further Codex audit permits exactly one isolated
+2010430c word load between two guarded SDK calls in reference-only
+context, with strict low16 agreement and continued beacon RX.
+Linux direct MMIO NO-GO pending independent guarded qualification.
+No native beacon yet. No upstream PR.
+
 ## Update: D74-A source audit and physical ROM probe — 2026-12-07 UTC
 
 Two Codex audits returned NO-GO for unqualified RX counter MMIO
