@@ -1,0 +1,84 @@
+--- a/main/reference.c
++++ b/main/reference.c
+@@ -266 +266 @@
+-static observation_t observations[2];
++static observation_t observation;
+@@ -317 +317 @@
+-    if (bridge.before == 2 && bridge.pre_ok &&
++    if (bridge.before == 1 && bridge.pre_ok &&
+@@ -326 +326 @@
+-        bridge.before == 2 && bridge.after == 2 && bridge.word != UINT32_MAX &&
++        bridge.before == 1 && bridge.after == 1 && bridge.word != UINT32_MAX &&
+@@ -331 +331 @@
+-static bool observation_ok(const observation_t *s, unsigned expected)
++static void observe_first(void)
+@@ -333,14 +333,2 @@
+-    return s->attempted && s->called && s->pre_ok && s->post_ok &&
+-        s->status == ESP_OK && s->before == expected && s->after == expected &&
+-        s->end_us >= s->begin_us && s->end_us - s->begin_us <= 1000 &&
+-        s->end_us < rx.deadline_us;
+-}
+-
+-static void observe_pair(void)
+-{
+-    unsigned slot = observations[0].attempted ? 1 : 0;
+-    observation_t *s = &observations[slot];
+-    unsigned expected = slot + 1;
+-    if (s->attempted ||
+-        (slot == 1 && !observation_ok(&observations[0], 1)) ||
+-        beacon_count() != expected ||
++    observation_t *s = &observation;
++    if (bridge.attempted || s->attempted || beacon_count() != 1 ||
+@@ -350,7 +338,4 @@
+-    if (slot == 1) {
+-        if (observations[0].clk_pre != 0x0038e7ff ||
+-            observations[0].clk_post != 0x0038e7ff ||
+-            observations[0].rst_pre || observations[0].rst_post ||
+-            !observe_bridge_once())
+-            return;
+-    }
++    /* No explicit SDK statistics getter has preceded this isolated load. */
++    if (!observe_bridge_once())
++        return;
++
+@@ -361,2 +346,3 @@
+-    if (s->before == expected && s->pre_ok &&
+-        s->begin_us < rx.deadline_us - 20000) {
++    if (s->before == 1 && s->pre_ok &&
++        s->begin_us < rx.deadline_us - 20000 &&
++        s->begin_us - bridge.end_us <= 1000) {
+@@ -373,15 +359,13 @@
+-    for (unsigned index = 0; index < 2; ++index) {
+-        const observation_t *s = &observations[index];
+-        const esp_test_hw_rx_statistics_t *hw = &s->hw;
+-        printf("D74PAIR index=%u attempted=%u called=%u pre=%u post=%u status=%d "
+-               "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
+-               "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
+-               " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
+-               " mpdu=%u end=%u data=%u agc=%u brx=%u nrx=%u\n",
+-               index, s->attempted, s->called, s->pre_ok, s->post_ok,
+-               s->status, s->begin_us, s->end_us, s->before, s->after,
+-               s->clk_pre, s->rst_pre, s->clk_post, s->rst_post,
+-               hw->rx_mpdu, hw->rx_end_cnt, hw->rx_datasuc, hw->brx_err_agc,
+-               hw->brx_err, hw->nrx_err);
+-    }
+-    printf("D74BRIDGE attempted=%u called=%u pre=%u post=%u "
++    const observation_t *s = &observation;
++    const esp_test_hw_rx_statistics_t *hw = &s->hw;
++    printf("D74FIRST_SDK attempted=%u called=%u pre=%u post=%u status=%d "
++           "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
++           "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
++           " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
++           " mpdu=%u end=%u data=%u agc=%u brx=%u nrx=%u\n",
++           s->attempted, s->called, s->pre_ok, s->post_ok,
++           s->status, s->begin_us, s->end_us, s->before, s->after,
++           s->clk_pre, s->rst_pre, s->clk_post, s->rst_post,
++           hw->rx_mpdu, hw->rx_end_cnt, hw->rx_datasuc, hw->brx_err_agc,
++           hw->brx_err, hw->nrx_err);
++    printf("D74FIRST_RAW attempted=%u called=%u pre=%u post=%u "
+@@ -396 +380 @@
+-    printf("D74PAIR_BEACONS first=%" PRId64 " second=%" PRId64
++    printf("D74FIRST_BEACONS first=%" PRId64 " second=%" PRId64
+@@ -456 +440 @@
+-        observe_pair();
++        observe_first();

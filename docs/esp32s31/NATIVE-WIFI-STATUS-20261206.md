@@ -2,6 +2,28 @@
 
 **Baseline execution handoff (read with current D74-A checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D74-A raw-first MPDU witness physically PASS — 2026-12-07 UTC
+
+Distinct reference experiment: isolated 2010430c read after first
+accepted beacon BEFORE any explicit SDK stats getter; then immediate
+SDK getter and independently accepted subsequent beacon(s). No extra
+MMIO writes, no stats enable/clear, same 400ms deadline. Actual
+raw 00000021 low16=33, SDK MPDU=33, 4 validated beacons (3 after),
+0 metadata rejections, exact clock/reset/RF guards, 51/51 PHY reads.
+D74FIRST_S31_MPDU_RAW_BEFORE_SDK_PASS RX_AFTER=OBSERVED LOCK_UNKNOWN.
+330 monitor beacons, zero kernel drops; full flash and original
+runtime/UART/monitor restored; evidence SHA256
+fc68c9abac9b5ad79fe50a864ecf35033bd05e9210d29116412080320d3ccd2c,
+26/26 manifest entries verified independently; replay PASS.
+[Raw-first report](../../experiments/s31-native-radio/wifi-rx-observability-d74-raw-first.md).
+
+Reference empirical discriminant qualified. Proceed with guarded
+default-off D74-B native observer on D73 under prior native readiness
+audit, no configuration writes or new counter addresses. Rising
+counter with unchanged DMA supports MAC activity; flat/fall/ceiling
+inconclusive because native enable/lifecycle not proven. Not BB
+preamble, RFPLL lock, or native beacon. No upstream PR.
+
 ## Update: D74-A S31 isolated MPDU word bridge — 2026-12-07 UTC
 
 One aligned raw 32-bit read 2010430c was allowed only inside
