@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+&{/wifi-irq} {
+	esp,phy-mac-on-rx-bb-default-trial;
+};

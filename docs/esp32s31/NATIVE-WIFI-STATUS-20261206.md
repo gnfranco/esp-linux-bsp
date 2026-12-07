@@ -2,6 +2,25 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D75-B2 qualified scoped BB trial — 2026-12-07 UTC
+
+Kernel [9be0386b6a0b](https://github.com/gnfranco/linux/commit/9be0386b6a0b6a9f6425bf0584f366f9fd0ad1ec).
+Scoped nested guards corrected; 126/126 markers, strict checkpatch,
+focused negative/mutation tests and incremental XIP PASS. First B2
+PRE fresh TIMG0 refusal, no RX reached, original restored; one identical
+retry reached RX and passed: D75 exact 0→2→0; MAC enable/disable verified;
+TIMG0 PRE 262/263/264/264/262; effective 414798 us; MPDU 0, DMA unchanged;
+1543 external beacons, zero monitor drops. Full original 16 MiB digest,
+runtime, UART and monitor cleanup, exit 0/0 PASS. 27/27 files verified
+both hosts; independent replay D75_BB_RX_MODE_DIAGNOSTIC_PASS.
+Evidence SHA256 471537dd1120c4797a1e530f5e9e71aba5b237dd4f1ae57ab5c5a5d1a1b64719.
+[Full report](../../experiments/s31-native-radio/wifi-rx-default-mode-d75.md).
+No native beacon; LOCK_UNKNOWN, RX=UNVALIDATED. No upstream PR.
+D76 GO read-only pre-promiscuous IDF WIFI_BB_CFG pair; residual
+0x10003800 has no proven S31 bit semantics or causal effect: NO-GO write.
+Private prepared source plus 4+6 parser test groups PASS; pending build
+and qualified reference before reconsidering any native change.
+
 ## Update: D75-B1 guarded native SET, fail-stop — 2026-12-07 UTC
 
 Exact BB_CFG 0/0 → 2/2 readback on physical S31; post-SET

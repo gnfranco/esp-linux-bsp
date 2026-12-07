@@ -224,7 +224,7 @@ struct s31_prepared_bench {
     struct s31_prepared_journal journal;
     bool worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
-    bool worker_mac_on_rx_d74;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
     u32 d72_check_gate;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
@@ -240,6 +240,7 @@ struct s31_mac_reload {
     u32 tx_before[11];
 };
 struct s31_rc_trial {
+    struct s31_d75_window *d75;
     struct s31_prepared_bench *p;
     struct s31_mac_on_rx *joint;
     struct s31_mac_reload *rx_window;
@@ -250,6 +251,30 @@ struct s31_rc_trial {
 """.replace("typedef int64_t ktime_t;", "typedef int64_t ktime_t;\ntypedef uint64_t u64;")
 
 stubs = r"""
+/* D75 is default-off in this legacy window model. D75 edge logic is
+ * extracted and independently exercised by test-wifi-d71-route.py.
+ * Every D75-only stub must trap if a legacy path enters it. */
+static bool s31_d75_bb_read(const struct s31_rc_trial *rc, struct s31_d75_pair *pair)
+{ (void)rc; (void)pair; assert(!"D75 disabled"); return false; }
+static bool s31_d75_time(const struct s31_rc_trial *rc, unsigned ms)
+{ (void)rc; (void)ms; assert(!"D75 disabled"); return false; }
+static bool s31_d75_access(const struct s31_rc_trial *rc)
+{ (void)rc; assert(!"D75 disabled"); return false; }
+static bool s31_d75_bb_live(const struct s31_rc_trial *rc)
+{ (void)rc; assert(!"D75 disabled"); return false; }
+static bool s31_d75_guard(struct s31_rc_trial *rc)
+{ (void)rc; assert(!"D75 disabled"); return false; }
+static void s31_d75_read_pair(void *reg, struct s31_d75_pair *pair)
+{ (void)reg; (void)pair; assert(!"D75 disabled"); }
+static bool s31_d75_pair_is(const struct s31_d75_pair *pair, u32 word)
+{ (void)pair; (void)word; assert(!"D75 disabled"); return false; }
+static bool s31_d75_transition(struct s31_rc_trial *rc, bool set)
+{ (void)rc; (void)set; assert(!"D75 disabled"); return false; }
+static bool s31_d75_disable(struct s31_rc_trial *rc, u32 *ctrl)
+{ (void)rc; (void)ctrl; assert(!"D75 disabled"); return false; }
+static void s31_d75_report(const struct s31_rc_trial *rc, const struct s31_mac_rx_window *window,
+                           const char *stage, const char *failure, int ret, ktime_t fe_inverse)
+{ (void)rc; (void)window; (void)stage; (void)failure; (void)ret; (void)fe_inverse; assert(!"D75 disabled"); }
 static u64 s31_runtime_now_ms(void *p)
 {
     assert(p);
@@ -524,10 +549,12 @@ with tempfile.TemporaryDirectory(prefix="s31-d68-") as tmp:
     path = Path(tmp)
     (path / "test.c").write_text(
         section("#define S31_LPCON_WIFI_LP_CLK_CONF", "#define S31_LPCON_CLK_BASE")
-        + model + section("#define S31_D71_INVERSE_RESERVE_MS", "struct s31_mac_rx_window_sample")
+        + model + section("#define S31_D75_BB_OFFSET", "struct s31_rc_trial {")
+        + section("#define S31_D71_INVERSE_RESERVE_MS", "struct s31_mac_rx_window_sample")
         + "struct s31_mac_rx_window_sample { u8 desc[4]; };\n"
         + section("enum s31_rx_phy_phase {", "static bool s31_worker_mac_rx_window_inventory")
-        + stubs + section("static void s31_rx_phy_read(", "/*\n * D66 changes")
+        + stubs + section("static void s31_rx_phy_read(", "static bool s31_d75_time(")
+        + section("static void s31_d71_report_edge(", "/*\n * D66 changes")
         + section("static noinline int s31_worker_mac_rx_window_trial(", "static int s31_worker_mac_clock_trial(")
         + main
     )

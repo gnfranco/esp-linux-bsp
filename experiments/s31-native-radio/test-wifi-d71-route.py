@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the exact D71–D73 guards and transitions against fault-injected MMIO."""
+"""Compile the exact D71–D75 guards and transitions against fault-injected MMIO."""
 from pathlib import Path
 import subprocess
 import sys
@@ -38,10 +38,12 @@ struct runtime {
 #define BIT(n) (1u << (n))
 #define GENMASK(h, l) ((UINT32_MAX >> (31 - (h))) & (UINT32_MAX << (l)))
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define min(a, b) ((a) < (b) ? (a) : (b))
 #define noinline
 #define S31_RX_PHY_WORDS 17
 #define S31_PREP_LP 0
 #define S31_MAC_RELOAD_CTRL 0
+#define S31_MODEM_CLK_CONF1 0x14
 #define S31_RF_PWC_ON 0xffff0000
 struct s31_icg_bench { void *lp_aon, *pmu, *fe; };
 struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
@@ -51,13 +53,19 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
-    bool worker_mac_on_rx_d74;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
     struct runtime *runtime;
     u32 d72_check_gate;
-    void *lp;
+    void *lp, *sys;
 };
 struct joint { u32 expected[1]; void *regs[1]; };
+struct s31_d75_window;
+struct s31_d75_pair;
+struct s31_mac_reload { int unused; };
 struct s31_rc_trial {
+    struct s31_d75_window *d75;
+    const struct s31_d75_pair *d75_candidate;
+    struct s31_mac_reload *rx_window;
     struct s31_prepared_bench *p;
     struct joint *joint;
     const u32 *clocks;
@@ -65,16 +73,25 @@ struct s31_rc_trial {
     unsigned reserve;
 };
 static u32 lp[32], pmu[64], fe[576], aon[2], control;
-static u32 stat_word, clk1, reset0, reset1;
+static u32 stat_word, sys_regs[8], reset0, reset1;
+#define clk1 sys_regs[5]
+#define bb_word sys_regs[6]
+static const u32 s31_mac_clock_words[] = {0, 0, 0x001be7ff};
+static unsigned bb_reads, bb_writes, mac_writes, bad_bb_read, lose_owner_after_store;
+static u32 bad_bb_word;
+static struct s31_mac_reload reload;
+static bool tx_safe;
+static unsigned stall_after_store_ms;
+static unsigned stall_after_store;
 static unsigned stat_reads;
 static bool lose_post_guard, stall_read, prepared_lease;
 static struct runtime runtime;
 static struct s31_icg_bench bench = { aon, pmu, fe };
 static struct s31_prepared_bench prepared = {
-    .b = &bench, .runtime = &runtime, .journal.expected = {0x66660000}, .lp = lp,
+    .b = &bench, .runtime = &runtime, .journal.expected = {0x66660000}, .lp = lp, .sys = sys_regs,
 };
 static struct joint joint = {{0x0005b000}, {&control}};
-static struct s31_rc_trial rc = { &prepared, &joint, NULL, 4000, 40 };
+static struct s31_rc_trial rc = { .p = &prepared, .joint = &joint, .reserve = 40 };
 static ktime_t now, outer;
 static unsigned guards, reads, writes, fail_guard, fail_prepared, fail_power, fail_aon;
 static unsigned drift_read, drop_write;
@@ -92,12 +109,13 @@ static u64 s31_runtime_now_ms(struct s31_prepared_bench *p)
 static bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 static int s31_prepared_check_hw(struct s31_prepared_journal *j);
 static int s31_runtime_clock_check(struct s31_prepared_journal *j);
-static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *trial)
+static bool s31_worker_mac_on_rx_access(const struct s31_rc_trial *trial)
 {
     assert(trial->p == &prepared && bench_locked);
-    return owner && prepared_lease && clk1 == 0x001be7ff && !reset0 && !reset1 &&
+    return owner && prepared_lease && !reset0 && !reset1 &&
            now < trial->deadline && now + trial->reserve < outer;
 }
+static bool s31_worker_mac_on_rx_live(const struct s31_rc_trial *trial);
 static int s31_runtime_clock_grant(struct s31_prepared_bench *p)
 {
     assert(p == &prepared && bench_locked);
@@ -119,7 +137,9 @@ static bool s31_rx_lp_route_guard(struct s31_rc_trial *trial, u32 expected_fe)
         if (!prepared.journal.check(&prepared.journal))
             return false;
     }
-    return s31_worker_mac_on_rx_live(trial) && guards != fail_guard;
+    return s31_worker_mac_on_rx_live(trial) && guards != fail_guard &&
+           (!trial->d75 || (tx_safe && control == joint.expected[0] &&
+                            fe[0x890 / 4] == expected_fe));
 }
 static int s31_runtime_clock_check(struct s31_prepared_journal *j)
 {
@@ -139,6 +159,10 @@ static bool s31_worker_bias_time_check(struct s31_prepared_bench *p, unsigned ma
 static u32 readl(void *reg)
 {
     assert(owner);
+    if (reg == &bb_word)
+        return ++bb_reads == bad_bb_read ? bad_bb_word : bb_word;
+    if (reg == &clk1)
+        return clk1;
     if (reg == &stat_word) {
         ++stat_reads;
         if (lose_post_guard)
@@ -158,7 +182,15 @@ static int regmap_read(void *map, unsigned offset, u32 *out)
 static void writel(u32 value, void *reg)
 {
     assert(owner && bench_locked);
-    if (reg == lp + 6) {
+    if (reg == &bb_word) {
+        assert((value == 2 || value == 0) && bb_word == (value ^ 2));
+        assert(lp[6] == 7 && lp[3] == 1 && control == 0x0005b000 && tx_safe);
+        ++bb_writes;
+    } else if (reg == &control) {
+        assert((value == 0x8005b000 || value == 0x0005b000) && bb_word == 2);
+        ++mac_writes;
+    } else if (reg == lp + 6) {
+        assert(bb_word == 0);
         assert(((value == 4 || value == 5) && lp[6] == (value ^ 1)) ||
                (prepared.worker_mac_on_rx_d73 && (value == 5 || value == 7) &&
                 lp[6] == (value ^ 2)));
@@ -171,6 +203,10 @@ static void writel(u32 value, void *reg)
     }
     if (++writes != drop_write)
         *(u32 *)reg = value;
+    if (writes == lose_owner_after_store)
+        owner = false;
+    if (writes == stall_after_store)
+        now += stall_after_store_ms;
 }
 """
 
@@ -199,7 +235,12 @@ static void reset(void)
     clk1 = 0x001be7ff;
     runtime.deadline_ms = 4000;
     runtime.session.lease.live.generation = 1;
-    prepared_lease = true;
+    prepared_lease = tx_safe = true;
+    rc.d75 = NULL;
+    rc.rx_window = NULL;
+    prepared.worker_mac_on_rx_d75 = false;
+    bb_word = bb_reads = bb_writes = mac_writes = bad_bb_read = lose_owner_after_store = 0;
+    stall_after_store_ms = stall_after_store = 0;
     prepared.worker_mac_on_rx_d74 = lose_post_guard = stall_read = false;
     fail_guard = fail_prepared = fail_power = fail_aon = drop_write = drift_read = 0;
     owner = bench_locked = true;
@@ -516,8 +557,175 @@ static void test_d74(void)
     puts("D74_MPDU_OBSERVER_FAULT_MODEL_PASS");
 }
 
+static struct s31_d75_window d75;
+static struct s31_d71_edge coex_set, coex_restore;
+
+static void start_d75(void)
+{
+    start_d72();
+    assert(!s31_d72_transition(&rc, &set.after.words[0], &gate_set, true));
+    prepared.worker_mac_on_rx_d73 = prepared.worker_mac_on_rx_d74 = true;
+    coex_set = coex_restore = (struct s31_d71_edge){};
+    assert(!s31_d73_transition(&rc, &gate_set.after.words[0], &coex_set, true, false, false));
+    assert(lp[6] == 7 && writes == 3 && !bb_writes);
+    prepared.worker_mac_on_rx_d75 = true;
+    d75 = (struct s31_d75_window){.reload = &reload, .generation = 1};
+    rc.d75 = &d75;
+    rc.rx_window = &reload;
+}
+
+static void d75_enable(void)
+{
+    d75.enable_store = ktime_get();
+    writel(0x8005b000, &control);
+    joint.expected[0] = 0x8005b000;
+    s31_d75_read_pair(&control, &d75.enabled);
+}
+
+static void test_d75_timing(void)
+{
+    struct s31_d74_observer observer = {.reg = &stat_word, .generation = 1};
+    unsigned extra;
+
+    start_d75();
+    extra = 2 * S31_D72_GATE_EDGE_RESERVE_MS + s31_d73_reserve(&rc);
+    rc.deadline = now + 2933; /* D74 physical admission, rounded down to ms. */
+    assert(!s31_d71_window_time(&rc, extra + S31_D72_POST_RX_RESERVE_MS));
+    assert(s31_d71_window_time(&rc, extra + s31_d73_post_rx_ms(&rc)));
+    rc.deadline = now + 2676;
+    assert(!s31_d71_window_time(&rc, extra + s31_d73_post_rx_ms(&rc)));
+    rc.deadline = now + 2678;
+    assert(s31_d71_window_time(&rc, extra + s31_d73_post_rx_ms(&rc)));
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    d75_enable();
+    s31_d74_observe(&rc, &observer, &pre, NULL, false);
+    assert(!observer.samples[0].attempted && !stat_reads);
+    s31_d74_observe(&rc, &observer, &pre, NULL, true);
+    assert(observer.samples[1].valid && stat_reads == 1);
+    assert(s31_d75_pair_is(&d75.mpdu_before, 2) && s31_d75_pair_is(&d75.mpdu_after, 2));
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    d75_enable();
+    observer.samples[1] = (struct s31_d74_sample){};
+    rc.deadline = now + S31_D74_INVERSE_MS + S31_D75_INVERSE_MS + 50;
+    s31_d74_observe(&rc, &observer, &pre, NULL, true);
+    assert(observer.samples[1].attempted && !stat_reads &&
+           !strcmp(observer.samples[1].reason, "reserve"));
+    assert(s31_d75_disable(&rc, &joint.expected[0]));
+    assert(s31_d75_transition(&rc, false));
+}
+
+static void test_d75(void)
+{
+    start_d75();
+    assert(s31_d75_transition(&rc, true) && bb_word == 2 && bb_writes == 1);
+    assert(s31_worker_mac_on_rx_live(&rc));
+    d75_enable();
+    assert(s31_d75_disable(&rc, &joint.expected[0]) && mac_writes == 2);
+    assert(s31_d75_transition(&rc, false) && bb_word == 0 && bb_writes == 2);
+    assert(d75.set.end < d75.enable_store && d75.enable_store < d75.disable.store &&
+           d75.disable.end < d75.restore.store);
+    assert(!s31_d73_inverse(&rc, &gate_set, &coex_set, &coex_restore, true, true));
+    assert(d75.restore.end < coex_restore.store);
+    assert(!s31_d72_inverse(&rc, &set, &gate_set, &gate_restore, true, true));
+    assert(!transition(false, false) && lp[6] == 4 && lp[3] == 0 && writes == 10);
+
+    for (unsigned fault = 0; fault < 10; fault++) {
+        start_d75();
+        switch (fault) {
+        case 0: prepared.worker_mac_on_rx_d74 = false; break;
+        case 1: prepared.worker_mac_on_rx_coex = true; break;
+        case 2: runtime.session.lease.live.generation++; break;
+        case 3: bb_word = 0x10003800; break;
+        case 4: bb_word = UINT32_MAX; break;
+        case 5: bad_bb_read = bb_reads + 2; bad_bb_word = 2; break;
+        case 6: lp[6] = 5; break;
+        case 7: control = 0x8005b000; break;
+        case 8: outer = now + S31_D74_INVERSE_MS; break;
+        case 9: rc.deadline = now + S31_D74_INVERSE_MS; break;
+        }
+        assert(!s31_d75_transition(&rc, true) && !bb_writes);
+        assert(!s31_d75_transition(&rc, false) && !bb_writes);
+    }
+
+    start_d75();
+    drop_write = writes + 1;
+    assert(!s31_d75_transition(&rc, true) && bb_writes == 1 && !bb_word);
+    assert(s31_d75_transition(&rc, false) && !d75.restore.store && bb_writes == 1);
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    assert(s31_d75_transition(&rc, false) && !bb_word && !mac_writes);
+
+    start_d75();
+    lose_owner_after_store = writes + 1;
+    assert(!s31_d75_transition(&rc, true) && bb_word == 2);
+    assert(!s31_d75_transition(&rc, false) && bb_writes == 1 && lp[6] == 7);
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    drop_write = writes + 1;
+    d75_enable();
+    assert(s31_d75_disable(&rc, &joint.expected[0]) && !d75.disable.store);
+    assert(s31_d75_transition(&rc, false) && bb_writes == 2);
+
+    for (unsigned fault = 0; fault < 10; fault++) {
+        start_d75();
+        assert(s31_d75_transition(&rc, true));
+        d75_enable();
+        switch (fault) {
+        case 0: drop_write = writes + 1; break;
+        case 1: control = 0x8005b001; break;
+        case 2: owner = false; break;
+        case 3: clk1 |= BIT(21); break;
+        case 4: fe[0x890 / 4] ^= 1; break;
+        case 5: tx_safe = false; break;
+        case 6: outer = now; break;
+        case 7: prepared_lease = false; break;
+        case 8: bad_bb_read = bb_reads + 2; bad_bb_word = UINT32_MAX; break;
+        case 9: lose_owner_after_store = writes + 1; break;
+        }
+        assert(!s31_d75_disable(&rc, &joint.expected[0]));
+        assert(!s31_d75_transition(&rc, false) && bb_word == 2 && lp[6] == 7);
+    }
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    d75_enable();
+    assert(s31_d75_disable(&rc, &joint.expected[0]));
+    drop_write = writes + 1;
+    assert(!s31_d75_transition(&rc, false) && bb_word == 2 && lp[6] == 7);
+    assert(!s31_d75_transition(&rc, false) && bb_writes == 2);
+    start_d75();
+    stall_after_store = writes + 1;
+    stall_after_store_ms = S31_D75_SET_MS;
+    assert(!s31_d75_transition(&rc, true) && bb_word == 2 && !d75.set.verified);
+    assert(s31_d75_transition(&rc, false) && !bb_word);
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    d75_enable();
+    stall_after_store = writes + 1;
+    stall_after_store_ms = S31_D75_INVERSE_MS;
+    assert(!s31_d75_disable(&rc, &joint.expected[0]) && control == 0x0005b000);
+    assert(!s31_d75_transition(&rc, false) && bb_word == 2 && lp[6] == 7);
+
+    start_d75();
+    assert(s31_d75_transition(&rc, true));
+    d75_enable();
+    assert(s31_d75_disable(&rc, &joint.expected[0]));
+    bb_word |= BIT(12);
+    assert(!s31_d75_transition(&rc, false) && bb_word == 0x1002 && bb_writes == 1);
+    test_d75_timing();
+    puts("D75_BB_EDGE_MODEL_PASS");
+}
+
 int main(void)
 {
+    test_d75();
     test_d74();
     reset();
     assert(!transition(true, false) && set.verified && lp[3] == 1 && writes == 1);
@@ -609,12 +817,15 @@ int main(void)
 code = (
     prefix
     + section("#define S31_LPCON_WIFI_LP_CLK_CONF", "/* Keep the underlying PREPARED")
+    + section("#define S31_D75_BB_OFFSET", "struct s31_rc_trial {")
+    + section("static bool s31_worker_rx_word_matches(", "static int s31_worker_rx_clock(")
+    + section("static bool s31_d75_scope(", "static bool s31_worker_mac_on_rx_guard(const struct s31_rc_trial *rc)\n{")
     + section("#define S31_MAC_RX_WINDOW_US", "struct s31_mac_rx_window_sample")
     + section("static int s31_prepared_check_hw(", "/* The write journal remains")
     + section("#define S31_LP_AON_ROOT_CLK_CONF", "struct s31_mac_rx_window {")
     + section("static bool s31_d71_live(", "static void s31_rx_lp_route_capture(")
     + section("static bool s31_d71_sample(", "static void s31_d74_report(")
-    + section("static bool s31_d71_can_inverse(", "static void s31_d71_report_edge(")
+    + section("static bool s31_d71_can_inverse(", "static void s31_d75_report_edge(")
     + tests
 )
 with tempfile.TemporaryDirectory(prefix="s31-d71-") as directory:

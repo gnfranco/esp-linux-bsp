@@ -204,3 +204,74 @@ mutation of either legacy-zero check causes failure; preserve
 original guard ordering, deadline, ownership and TX isolation,
 fail-stop and exact inverse. Rebuild and qualify only after software
 QA. Codex CLI correction begun; no bench modification until QA.
+
+## D75-B2 — scoped guard correction and physical qualification
+
+Kernel commit 9be0386b6a0b6a9f6425bf0584f366f9fd0ad1ec.
+Explicit RC scope through nested read-only validators; legacy wrappers
+use NULL and retain zero requirements. PBUS writes, analog/TX isolation,
+ownership, deadline, scope and fail-stop unchanged; no new MMIO writes.
+Codex CLI read-only audit identified the complete transitive path. Its
+implementation timed out; inspected actual changes and completed the
+extracted model integration. Eight nested model scenarios cover the
+healthy sequence, default-off and bad BB pairs, MAC/TX drift, dropped
+ENABLE/DISABLE/RESTORE and fail-stop. Independently reintroducing either
+old PBUS or frequency zero condition compiles and fails healthy case.
+All focused tests/parsers pass; 126/126 optimized+ASan/UBSan markers
+(122 historical + 2 D75 profile + 2 nested); strict checkpatch 0/0/0,
+diff --check clean. Incremental XIP reused the B1 build-only ptrace
+-mno-relax workaround; no ptrace source change. XIP SHA256
+8d7fe32876a2f64a4100ff4ffbad03250388935f37808c5306d95417adf2bb47;
+delta fbe14573ec124113ba9ff273a59522efcd2db6fe36317227db09a671758e3288;
+package 3a7bd6c2010fb82a2838427e12947c9e9954bc0922a61496de3f2d989301a50d;
+full candidate b4dd17ee07d63b2862b0d904fe2524afd0ba8b5f13412b70541ce2b843585c96.
+Both hosts independently verified package, full image and spans.
+
+First B2 physical admission refused before D75/MMIO SET: five static
+TIMG0 PRE 0x00008381 readings within 53.875 us; other PRE observations
+valid. No MAC enable or MPDU access; not proof of missing RC_SLOW.
+1472 external beacons, zero monitor drops, original flash/runtime/UART
+and monitor cleanup passed. Exit 1/1 for PRE refusal. Private evidence
+6636f5fa980599fbf4b3ca3a3fe0cea55e13f9ab598a9bb55f9978ef9a236d2c,
+27/27 manifest entries verified both hosts; independent PRE refusal
+replay PASS. W510 qualification-20261204/d75-native-rx-mode-b2;
+Linvora d75-lifecycle/native-b2/evidence. One identical retry justified
+because the discriminating experiment had not been reached.
+
+Identical retry: TIMG0 PRE counts 262/263/264/264/262; fresh activity.
+D75 SET 0/0 → 2/2 verified; MAC enable 8005b000/8005b000; requested
+hold 200000 us, effective worker window 414798 us; pre/post MPDU
+scope valid; physical MPDU 2010430c = 00000000, low16=0. MAC
+DISABLE 8005b000 → 0005b000 verified; D75 RESTORE 2/2 → 0/0 verified
+before D73/D72/D71/FE inverses; all deadlines and inverse ordering
+passed. No DMA descriptor or buffer changes. Outcome diagnostic-pass,
+first_failure=none; terminal reset-required/pinned as designed.
+1543 external beacons, zero monitor drops. Original integral 16 MiB
+SHA256 552cbe46d4cba1382fda72bda243d79f3428644e34e48b47f6a0e9d9f34e2494
+verified; original runtime and fault screen, UART_FREE, monitor
+cleanup and exit 0/0 all PASS. Private evidence archive SHA256
+471537dd1120c4797a1e530f5e9e71aba5b237dd4f1ae57ab5c5a5d1a1b64719;
+27/27 manifest entries verified independently on W510 and Linvora.
+Replay with validate_d75.py --native terminal-dmesg.log --base 0x2f034000:
+D75_BB_RX_MODE_DIAGNOSTIC_PASS BB=0/2/0 MPDU=ZERO low16=0
+DMA=no-frame-evidence LOCK_UNKNOWN RX=UNVALIDATED.
+W510 qualification-20261204/d75-native-rx-mode-b2-retry; Linvora
+wifi-first-20261127/d75-lifecycle/native-b2/retry-evidence.
+Do not conflate a valid zero MPDU statistic with proof that the PHY
+saw no preamble; no native beacon or RFPLL lock validated. The bit1
+trial alone does not suffice. Do not repeat it without new evidence.
+
+## D76 next discriminator — preparation, not physical qualification
+
+Directed Codex read-only audit did not establish S31 per-bit semantics,
+reached writer or causal RX effect for the residual 0x10003800 (bit28,
+bits11–13) of WIFI_BB_CFG. No copying or writing residual bits. Audit
+SHA256 71aa6e1175eea65cb85c49ee15df4b9da01142f61c068ec0ac565b1139117704
+(private log). Next read only: paired pre-promiscuous snapshot after
+channel setup in existing IDF bridge guard (clock 0038e7ff, reset 0,
+RF-live), compare residual separately against the existing physically
+beacon-bracketed pair. Guard failure means no read/inconclusive.
+Private prepared source d75-lifecycle/d76-preparation, two added MMIO
+reads of already-qualified address only, no writes, same original
+400 ms receive window. D75 4 and D76 6 parser test groups passed.
+Not yet compiled or tried on physical S31; no change to native Linux.

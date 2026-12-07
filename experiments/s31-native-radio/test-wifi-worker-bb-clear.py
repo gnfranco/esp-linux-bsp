@@ -637,6 +637,14 @@ enum {
 static unsigned window_case, window_analog, window_stores, window_logs, window_wmbs;
 static unsigned window_reads, window_hold, window_summary, window_raw;
 static u64 window_coverage;
+enum d75_case {
+    D75_OK=1, D75_DROP_SET, D75_SPLIT_SET, D75_OWNER, D75_TX,
+    D75_DROP_ENABLE, D75_DROP_DISABLE, D75_DROP_RESTORE, D75_END,
+};
+static unsigned d75_case, d75_bb_stores, d75_lp_stores, d75_timg_reads, d75_mpdu_reads;
+static bool d75_saw_split;
+static bool d75_mpdu_claimed, d75_mpdu_mapped;
+static u32 d75_timg[64], d75_access_words[]={3, 0x11, 0x11}, d75_mpdu;
 static unsigned release_logs, release_stores, release_verified;
 enum {
     SNIFF_OK=1, SNIFF_RAW, SNIFF_DROP, SNIFF_SECOND=SNIFF_DROP+6,
@@ -831,6 +839,12 @@ static u32 policy_value(unsigned index)
 #define dev_name(dev) ((void)(dev), "wifi")
 static bool request_mem_region(resource_size_t start, resource_size_t size, const char *name)
 {
+    if (d75_case && start==0x2010430c) {
+        assert(size==4 && !d75_mpdu_claimed && !d75_mpdu_mapped);
+        d75_mpdu_claimed=true;
+        return true;
+    }
+
     assert(mac_case && dma_allocs==1 && !dma_frees);
     if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
         assert(iso_claims<ARRAY_SIZE(iso_addrs) && iso_claims==iso_maps &&
@@ -901,6 +915,11 @@ static bool request_mem_region(resource_size_t start, resource_size_t size, cons
 }
 static void *ioremap(resource_size_t start, resource_size_t size)
 {
+    if (d75_case && start==0x2010430c) {
+        assert(size==4 && d75_mpdu_claimed && !d75_mpdu_mapped);
+        d75_mpdu_mapped=true;
+        return &d75_mpdu;
+    }
     if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
         assert(iso_claims==iso_maps+1 && start==iso_addrs[iso_maps] &&
                size==4 && !clock_stores);
@@ -945,6 +964,11 @@ static void *ioremap(resource_size_t start, resource_size_t size)
 }
 static void iounmap(void *addr)
 {
+    if (d75_case && addr==&d75_mpdu) {
+        assert(d75_mpdu_claimed && d75_mpdu_mapped);
+        d75_mpdu_mapped=false;
+        return;
+    }
     if (iso_maps && addr==&iso_regs[iso_maps-1]) {
         --iso_maps;
         return;
@@ -971,6 +995,11 @@ static void iounmap(void *addr)
 }
 static void release_mem_region(resource_size_t start, resource_size_t size)
 {
+    if (d75_case && start==0x2010430c) {
+        assert(size==4 && d75_mpdu_claimed && !d75_mpdu_mapped);
+        d75_mpdu_claimed=false;
+        return;
+    }
     if (iso_claims && start==iso_addrs[iso_claims-1]) {
         assert(size==4 && !clock_stores && iso_claims==iso_maps+1);
         --iso_claims;
@@ -1057,7 +1086,7 @@ struct s31_icg_bench {bool granted; struct s31_prepared_bench *runtime_owner; vo
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
-struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
+struct s31_prepared_journal { u32 expected[2]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
     struct s31_runtime *runtime;
     struct s31_prepared_session session;
@@ -1085,7 +1114,7 @@ struct s31_prepared_bench {
     unsigned mac_clock_attempted, mac_clock_verified;
     struct s31_prepared_journal journal;
     bool mac_rx_wifipwr_on;
-    bool worker_mac_on_rx_d74;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
     u32 d72_check_gate;
     struct s31_rx_pbus_journal rx_pbus;
@@ -1203,6 +1232,30 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (d75_case && (!strncmp(fmt, "S31_MAC_RX_WINDOW_STORE ", 24) ||
+                     !strncmp(fmt, "S31_MAC_RX_WINDOW outcome=", 26))) {
+        if (strstr(fmt, "outcome=")) {
+            va_list args;
+            bool normal=d75_case==D75_OK;
+            bool inverse=normal || d75_case==D75_DROP_SET || d75_case==D75_DROP_ENABLE;
+            bool disable=normal || d75_case==D75_DROP_ENABLE || d75_case==D75_DROP_RESTORE;
+
+            assert(!window_summary++);
+            va_start(args,fmt);
+            assert(!strcmp(va_arg(args,const char *),normal ? "observed" : "failed"));
+            (void)va_arg(args,const char *);
+            const char *evidence=va_arg(args,const char *);
+            assert(!strcmp(evidence,(normal || d75_case==D75_DROP_ENABLE) ? "no-frame-evidence" : "unverified"));
+            assert(!va_arg(args,unsigned) && !va_arg(args,unsigned));
+            assert(va_arg(args,int)==200000);
+            (void)va_arg(args,s64);
+            assert(va_arg(args,int)==disable);
+            assert(va_arg(args,int)==inverse);
+            assert(va_arg(args,int)==1);
+            va_end(args);
+        }
+        return;
+    }
     if (!strncmp(fmt,"S31_MAC_ON_BASE_STORE ",22)) {
         va_list args;
         unsigned attempt, value;
@@ -1575,7 +1628,7 @@ static void mock_dev_info(const char *fmt, ...)
         va_list args;
 
         assert(window_active() && release_case() && edge<=2 && window_analog==20);
-        assert(window_stores==2*(edge-1) && mac_regs[0]==MAC_DISABLED_CTRL);
+        assert((window_stores==2*(edge-1) || (d75_case && edge==2 && window_stores<2)) && mac_regs[0]==MAC_DISABLED_CTRL);
         if (sniffer_case)
             assert(sniffer_verified==3 && survey_regs[2]==0x3e440);
         assert(!dma_frees && iso_claims==ARRAY_SIZE(iso_addrs));
@@ -1605,7 +1658,7 @@ static void mock_dev_info(const char *fmt, ...)
         return;
     }
     if (strstr(fmt,"S31_MAC_RX_WINDOW_RAW ")==fmt) {
-        assert(window_active() && window_stores==2*window_raw++);
+        assert(window_active() && window_stores==(d75_case==D75_DROP_ENABLE ? 1 : 2)*window_raw++);
         return;
     }
     if (strstr(fmt,"S31_MAC_RX_WINDOW outcome=")==fmt) {
@@ -2290,7 +2343,7 @@ static void mutex_unlock(int *m){assert(*m);*m=0;}
 static int copy_from_user(void *d,void *s,unsigned long n){if(!s)return 1;memcpy(d,s,n);return 0;}
 static int copy_to_user(void *d,void *s,unsigned long n){if(!d)return 1;memcpy(d,s,n);return 0;}
 static u64 s31_runtime_now_ms(struct s31_prepared_bench *x)
-{assert(x==&p);if(++now_calls==expire_at)now=r.deadline_ms;return now;}
+{assert(x==&p);if(++now_calls==expire_at)now=r.deadline_ms;return d75_case ? now_us/1000 : now;}
 #define S31_PREP_CLK1 0
 """ + prepared_clk1 + r"""
 static int s31_cal_check(const struct s31_cal_lease *lease, struct s31_cal_handle handle)
@@ -2298,29 +2351,35 @@ static int s31_cal_check(const struct s31_cal_lease *lease, struct s31_cal_handl
     return lease->live.owner==handle.owner && lease->live.generation==handle.generation ? 0 : -ESTALE;
 }
 
-#define S31_PREP_LP 0
+#define S31_PREP_LP 1
 static int s31_prepared_check_policy(struct s31_prepared_journal *journal, u32 gate)
 {
-    (void)journal; (void)gate;
-    assert(!"D72 policy belongs to its extracted fault model");
-    return 0;
+    assert(d75_case && journal==&p.journal && s31_icg_bench_lock);
+    return b.granted && b.runtime_owner==&p && !s31_icg_bench_fault &&
+           (gate==U32_MAX || lp[6]==gate) && lp[8]==journal->expected[S31_PREP_LP] &&
+           sys[S31_MODEM_CLK_CONF1/4]==s31_prepared_clk1(&p);
 }
-static int s31_runtime_clock_check(struct s31_prepared_journal *journal)
+static int s31_prepared_check_hw(struct s31_prepared_journal *journal)
 {
-    (void)journal;
-    assert(!"unexpected D71 guard");
-    return false;
+    return !p.d73_uncertain &&
+           s31_prepared_check_policy(journal, BIT(2) |
+                                     (p.mac_rx_wifipwr_on ? BIT(0) : 0) |
+                                     (p.mac_rx_d73_coex_on ? BIT(1) : 0));
 }
 static int s31_runtime_clock_grant(void *ctx)
 {
     assert(ctx==&p);
     return !grant_lost;
 }
-
+""" + source[source.index("static int s31_runtime_clock_check("):
+             source.index("static int s31_runtime_clock_quiet(")] + r"""
 static int s31_runtime_verify(struct s31_runtime *x)
 {
     assert(x==&r);
     ++checks;
+    if (d75_case && (r.session.lease.phase!=S31_CAL_PREPARED ||
+        s31_cal_check(&r.session.lease, r.session.handle) || !p.journal.check(&p.journal)))
+        return -EIO;
     if (clock_active && (s31_prepared_clk1(&p)==U32_MAX ||
         sys[S31_MODEM_CLK_CONF1/4]!=s31_prepared_clk1(&p)))
         return -EIO;
@@ -2381,6 +2440,14 @@ static void inventory_fault(unsigned fault)
 
 static int regmap_read(void *map, unsigned offset, u32 *value)
 {
+    if (d75_case && map==b.hp && (offset==0x114 || offset==0x118)) {
+        *value=offset==0x114 ? 0x921 : 0x11;
+        return 0;
+    }
+    if (d75_case && map==b.lp_aon && (offset==0 || offset==4)) {
+        *value=offset==0 ? 0x04000000 : 0;
+        return 0;
+    }
     assert(map==&aon && offset==0x68 && partial_stores==13 && partial_passes==28);
     ++analog_reads;
     *value=aon^(analog_case==ANALOG_AON_DRIFT && analog_reads==2);
@@ -2472,6 +2539,27 @@ static bool joint_active(void)
 
 static u32 readl(void *addr)
 {
+    if (d75_case && window_active()) {
+        ++now_us;
+        if (addr==sys+0x18/4 && d75_case==D75_SPLIT_SET && d75_bb_stores==1) {
+            if (d75_saw_split)
+                return 0;
+            d75_saw_split=true;
+        }
+        if (addr==d75_timg+0x6c/4)
+            return ((240 + d75_timg_reads++) << 7) | 1;
+        if (addr==&d75_mpdu) {
+            assert(sys[0x18/4]==2 && mac_regs[0]==0x8005b000 && !d75_mpdu_reads++);
+            return d75_mpdu;
+        }
+        for (unsigned i=0;i<ARRAY_SIZE(d75_timg);i++)
+            if (addr==d75_timg+i)
+                return d75_timg[i];
+        if (addr==d75_access_words || addr==d75_access_words+1 || addr==d75_access_words+2 ||
+            addr==sys+1 || addr==sys+3 || addr==pmu+0xd0/4 ||
+            addr==lp+3 || addr==lp+6 || addr==lp+7 || addr==lp+8)
+            return *(u32 *)addr;
+    }
     if (window_active()) {
         if (addr==survey_regs+2 && sniffer_case) {
             if (sniffer_stores && ++sniffer_reads==2 &&
@@ -3106,6 +3194,36 @@ if(p.worker_rf_pwr &&
 assert(addr==sys+0x18/4||addr==sys+0x14/4||(mac_case && addr==sys+0x10/4)||addr==fe+0x890/4||addr==lp+0x28/4||addr==fe+0x800/4||addr==fe+0x400/4||addr==pmu+0x1c/4||addr==pmu+0x208/4||addr==ana+0x18/4||addr==&bb80);++reads;return *(u32 *)addr ^ (reads==bad_read);}
 static void writel(u32 value,void *addr)
 {
+    if (d75_case && window_active()) {
+        for (unsigned i=0;i<ARRAY_SIZE(iso_regs);i++)
+            assert(addr!=iso_regs+i);
+        if (addr==lp+3 || addr==lp+6) {
+            static const unsigned offsets[]={3,6,6,6,6,3};
+            static const u32 values[]={1,5,7,5,4,0};
+
+            assert(!sys[0x18/4] && mac_regs[0]==MAC_DISABLED_CTRL &&
+                   d75_lp_stores<ARRAY_SIZE(values));
+            assert(addr==lp+offsets[d75_lp_stores] && value==values[d75_lp_stores]);
+            ++d75_lp_stores;
+            *(u32 *)addr=value;
+            return;
+        }
+        if (addr==sys+0x18/4) {
+            unsigned edge=++d75_bb_stores;
+
+            assert(d75_lp_stores==3 && lp[3]==1 && lp[6]==7 && edge<=2 &&
+                   value==(edge==1 ? 2u : 0u) && mac_regs[0]==MAC_DISABLED_CTRL);
+            if ((edge==1 && d75_case==D75_DROP_SET) ||
+                (edge==2 && d75_case==D75_DROP_RESTORE))
+                return;
+            *(u32 *)addr=value;
+            if (edge==1 && d75_case==D75_OWNER)
+                b.runtime_owner=NULL;
+            if (edge==1 && d75_case==D75_TX)
+                iso_regs[0]^=1;
+            return;
+        }
+    }
     if (window_active() && addr==survey_regs+2) {
         unsigned edge=++sniffer_stores;
 
@@ -3127,7 +3245,7 @@ static void writel(u32 value,void *addr)
         u32 old=edge==1 ? 0x4080ca50 : 0x4080c850;
 
         assert(release_logs==edge && release_verified==edge-1);
-        assert(window_stores==2*(edge-1) && mac_regs[0]==MAC_DISABLED_CTRL);
+        assert((window_stores==2*(edge-1) || (d75_case && edge==2 && window_stores<2)) && mac_regs[0]==MAC_DISABLED_CTRL);
         assert(fe[0x890/4]==old && p.rx_pbus.status==old && value==(old^BIT(9)));
         assert(!(value&0x30000) && (value&0xc00)==0x800);
         assert(fe[0x8a0/4]==0x01017e00 && fe[0x8a4/4]==0x00040000);
@@ -3145,7 +3263,13 @@ static void writel(u32 value,void *addr)
         unsigned attempt=++window_stores;
 
         assert(attempt<=2 && window_wmbs==1 && window_analog==20);
-        assert(window_hold==(attempt==2) && !grant_lost && !dma_frees);
+        assert((d75_case || window_hold==(attempt==2)) && !grant_lost && !dma_frees);
+        if (d75_case) {
+            assert(sys[0x18/4]==2 && d75_bb_stores==1 && d75_lp_stores==3);
+            if ((attempt==1 && d75_case==D75_DROP_ENABLE) ||
+                (attempt==2 && d75_case==D75_DROP_DISABLE))
+                return;
+        }
         assert(fe[0x890/4]==(release_case() ? 0x4080c850 : 0x4080ca50) &&
                fe[0x8a0/4]==0x01017e00 &&
                fe[0x8a4/4]==0x00040000 && sys[0x14/4]==0x001be7ff);
@@ -3356,7 +3480,8 @@ static void writel(u32 value,void *addr)
             joint_active() ? joint_stores++ : analog_rx_stores++;
 
         if (window_active() && n>=20) {
-            assert(window_stores==2 && mac_regs[0]==MAC_DISABLED_CTRL);
+            assert(mac_regs[0]==MAC_DISABLED_CTRL);
+            assert(d75_case ? (!sys[0x18/4] && d75_lp_stores==6) : window_stores==2);
             if (release_case())
                 assert(release_stores==2 && release_verified==2);
             if (sniffer_case)
@@ -4394,7 +4519,7 @@ static void writel(u32 value,void *addr)
     probe==(limit)?-ETIMEDOUT:0; \
 })
 static void udelay(unsigned usec){
-    assert(usec==1 || usec==2);++delay_calls;now_us+=usec;
+    assert(usec==1 || usec==2 || (d75_case && usec==8));++delay_calls;now_us+=usec;
     if (p.worker_rf_pwr && rf_stores==2 && !rf_selector_restored &&
         (rf_fault==RF_TIMING_DELAYED || rf_fault==RF_TIMING_LOST_GRANT)) {
         if (++rf_off_wait==3) {
@@ -4593,6 +4718,15 @@ static void reset(void)
     sniffer_case=sniffer_logs=sniffer_stores=sniffer_verified=sniffer_reads=0;
     survey_regs[2]=sniffer_words[0];
     release_logs=release_stores=release_verified=0;
+    d75_case=d75_bb_stores=d75_lp_stores=d75_timg_reads=d75_mpdu_reads=0;
+    d75_saw_split=false;
+    d75_mpdu_claimed=d75_mpdu_mapped=false;
+    p.worker_mac_on_rx_d71=p.worker_mac_on_rx_d72=p.worker_mac_on_rx_d73=false;
+    p.worker_mac_on_rx_d74=p.worker_mac_on_rx_d75=p.worker_mac_on_rx_phy_snapshot=false;
+    p.worker_mac_on_rx_lp_route=p.worker_mac_on_rx_lp_root=false;
+    p.mac_rx_wifipwr_on=p.mac_rx_d73_coex_on=p.d73_uncertain=false;
+    p.journal.check=NULL;
+    b.timg0=NULL;
     window_case=window_analog=window_stores=window_logs=window_wmbs=0;
     window_reads=window_hold=window_summary=window_raw=0;
     p.worker_mac_on_tx_isolation=false;
@@ -4706,7 +4840,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[79]; };
+struct device_node { const char *flags[80]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5079,6 +5213,25 @@ static void test_bias_profiles(void)
         assert(s31_check_profile(&dev,&claims)==-EINVAL);
         np.flags[i]=saved;
     }
+    assert(!p.worker_mac_on_rx_d75);
+    np.flags[79]=S31_RUNTIME_MAC_ON_RX_D75_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!claims.of_node && p.worker_mac_on_rx_d75 && p.worker_mac_on_rx_d74);
+    for (unsigned i=0;i<79;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[74]=S31_RUNTIME_MAC_ON_RX_COEX_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[74]=np.flags[79]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!p.worker_mac_on_rx_d75 && p.worker_mac_on_rx_d74);
+    puts("D75_PROFILE_PASS");
     np.flags[78]=NULL;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(!p.worker_mac_on_rx_d74 && p.worker_mac_on_rx_d73);
@@ -5581,14 +5734,18 @@ int main(int argc, char **argv)
         GROUP_CASE_COUNT+SW_CASE_COUNT+REG4_CASE_COUNT+POWERED_CASE_COUNT+ADC_CASE_COUNT+
         MASTER_CASE_COUNT+INVENTORY_CASE_COUNT-1+PARTIAL_CASE_COUNT-1+ANALOG_CASE_COUNT-1+
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
-    for(unsigned release=0;release<7;release++)
+    const unsigned legacy_cases=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17;
+    const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
+    for(unsigned release=d75_only ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=0;scenario<(release==6 ? rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17 :
+    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END-1 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
-        bool filter=release==6 && scenario>=rf_through_rc;
-        bool rfpll=filter && scenario>=rf_through_rc+FILTER_CASE_COUNT;
-        bool frequency=rfpll && scenario>=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT;
+        unsigned d75_scenario=release==6 && scenario>=legacy_cases ? scenario-legacy_cases+1 : 0;
+        unsigned legacy_scenario=d75_scenario ? legacy_cases-1 : scenario;
+        bool filter=release==6 && legacy_scenario>=rf_through_rc;
+        bool rfpll=filter && legacy_scenario>=rf_through_rc+FILTER_CASE_COUNT;
+        bool frequency=rfpll && legacy_scenario>=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT;
         unsigned n=filter ? rf_through_rc-(RC_CASE_COUNT-1) : scenario;
         unsigned int next=control?S31_PHY_WORKER_BIAS_CTRL:S31_PHY_WORKER_BIAS_BIT1;
         u32 reference[S31_ANA_OBS_COUNT]={S31_ANA_DATE_ID,0,0x00c00866,
@@ -5765,12 +5922,12 @@ int main(int argc, char **argv)
                         p.worker_sw_timing=true;
                         r.deadline_ms=rc_case ? (rc_case==RC_LEASE_SHORT ? 4000 : 5500) : measure_case?4000:tsens_case?3100:partial_case?2700:2300;
                         if (filter) {
-                            setup_filter(rfpll ? 29 : scenario-rf_through_rc);
+                            setup_filter(rfpll ? 29 : legacy_scenario-rf_through_rc);
                             p.worker_filter=true;
                             r.deadline_ms=filter_case==FILTER_SHORT ? 7920 : 10000;
                             if (rfpll) {
                                 if (frequency)
-                                    freq_case=scenario-rf_through_rc-FILTER_CASE_COUNT-RFPLL_CASE_COUNT;
+                                    freq_case=legacy_scenario-rf_through_rc-FILTER_CASE_COUNT-RFPLL_CASE_COUNT;
                                 if (freq_case>=CAP_CASE_END) {
                                     post_case=freq_case-CAP_CASE_END+1;
                                     if (post_case>=POST_CASE_END) {
@@ -5849,7 +6006,7 @@ int main(int argc, char **argv)
                                     freq_case=CAP_LOW;
                                 }
                                 setup_rfpll(frequency ? (freq_case==FREQ_CHGP_FAIL ? RFPLL_TIMEOUT : RFPLL_HIGH) :
-                                            scenario-rf_through_rc-FILTER_CASE_COUNT);
+                                            legacy_scenario-rf_through_rc-FILTER_CASE_COUNT);
                                 p.worker_rfpll=true;
                                 r.deadline_ms=rfpll_case==RFPLL_SHORT ? 12920 : 15000;
                                 if (frequency) {
@@ -6027,7 +6184,58 @@ int main(int argc, char **argv)
                 if (measure_case==MEASURE_OTHER_WAKE_CONFIG)
                     measure_wake=BIT(31)|BIT(29)|(0x71u<<14)|0x2a;
             }
+            if (d75_scenario) {
+                d75_case=d75_scenario;
+                assert(window_case==REL_OK && iso_case==ISO_OK);
+                sniffer_case=0;
+                p.worker_mac_on_rx_sniffer=false;
+                p.worker_mac_on_rx_d71=p.worker_mac_on_rx_d72=p.worker_mac_on_rx_d73=true;
+                p.worker_mac_on_rx_d74=p.worker_mac_on_rx_d75=true;
+                p.worker_mac_on_rx_phy_snapshot=p.worker_mac_on_rx_lp_route=p.worker_mac_on_rx_lp_root=true;
+                p.journal.check=s31_runtime_clock_check;
+                p.journal.expected[S31_PREP_LP]=lp[8]=S31_LPCON_D71_STATE_MAP;
+                lp[3]=0; lp[6]=4; lp[7]=4;
+                pmu[0xd0/4]=0x40000000;
+                b.hp=&b;
+                b.timg0=d75_timg;
+                b.timg_tee=d75_access_words;
+                b.timg_pms_self=d75_access_words+1;
+                b.timg_pms_timer=d75_access_words+2;
+                d75_timg[0xf8/4]=0x02209142;
+                d75_timg[0xfc/4]=0x70000000;
+                d75_timg[0]=d75_timg[0x24/4]=0x60002000;
+                d75_timg[0x68/4]=0x11000;
+                d75_timg[0x80/4]=0xffffff98;
+            }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (d75_scenario) {
+                bool inverse=d75_case==D75_OK || d75_case==D75_DROP_SET || d75_case==D75_DROP_ENABLE;
+                unsigned mac_stores_expected=d75_case==D75_OK || d75_case==D75_DROP_DISABLE ||
+                    d75_case==D75_DROP_RESTORE ? 2 : d75_case==D75_DROP_ENABLE ? 1 : 0;
+                unsigned bb_stores_expected=d75_case==D75_OK || d75_case==D75_DROP_ENABLE ||
+                    d75_case==D75_DROP_RESTORE ? 2 : 1;
+
+                assert(d75_timg_reads==5 && window_summary==1 && !dma_frees);
+                assert(d75_mpdu_claimed && !d75_mpdu_mapped && p.mac_clock_attempted==2);
+                assert(d75_bb_stores==bb_stores_expected && window_stores==mac_stores_expected);
+                assert(d75_lp_stores==(inverse ? 6u : 3u));
+                assert(release_verified==(inverse ? 2u : 1u));
+                assert(sys[0x18/4]==(inverse ? 0u : 2u));
+                assert(d75_mpdu_reads==(d75_case==D75_OK || d75_case==D75_DROP_DISABLE ||
+                                        d75_case==D75_DROP_RESTORE));
+                assert(rc==(d75_case==D75_OK ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
+                assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
+                unsigned stopped=writes;
+                assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO && writes==stopped);
+                fprintf(stderr,"D75 nested case=%u rc=%ld BB=%u MAC=%u LP=%u MPDU=%u\n",
+                        d75_case,rc,d75_bb_stores,window_stores,d75_lp_stores,d75_mpdu_reads);
+                if (d75_case==D75_END-1) {
+                    puts("D75_NESTED_GUARD_MODEL_PASS");
+                    if (d75_only)
+                        return 0;
+                }
+                continue;
+            }
             if (frequency) {
                 unsigned stopped=writes;
                 unsigned programmed=FREQ_PROGRAM_COUNT;
@@ -7526,11 +7734,11 @@ int main(int argc, char **argv)
 with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     path=pathlib.Path(tmp)
     (path/"test.c").write_text(prefix+uapi+dt_defs+fn+dt_mock+profile+register+test)
-    builds=(["-O0"],) if sys.argv[2:]==["--quick"] else (
+    builds=(["-O0"],) if sys.argv[2:] in (["--quick"], ["--d75-only"]) else (
         ["-O2"],
         ["-O2","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-omit-frame-pointer","-no-pie"],
     )
     for flags in builds:
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
-        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:]==["--profile-only"]
+        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:]==["--profile-only"] or sys.argv[2:]==["--d75-only"]
                        else [str(path/"test")], check=True)
