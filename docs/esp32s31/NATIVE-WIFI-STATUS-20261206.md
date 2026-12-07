@@ -2,6 +2,23 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D75-A physical S31 default RX-mode source — 2026-12-07 UTC
+
+D75_ROM_SOURCE_PASS: original running Linux, O_RDONLY mask-ROM
+only, 33/33 double-read matching words, ECO0, unchanged boot ID,
+original runtime and UART_FREE, no flash writes. The S31 documented
+`phy_wifi_enable_set()` implementation controls only bit 1
+(mask 00000002) of MODEM_SYSCON_WIFI_BB_CFG_REG 20109c18, preserving
+all other bits. Native D74 guards require that full word zero.
+This is a new concrete lifecycle candidate, not native RX proof.
+Reference bit1 during real passive beacons still pending; no native
+change until correlation and scoped inverse/guard review. COEX
+selector causal evidence not established; no repeated COEX trial.
+Private archive SHA256
+d4fd0d67a9b4da354aa79b4a6e9171bc5119f500b255966f6b17bbb35b5803e9,
+6 manifest items verified both hosts. [D75 source report](../../experiments/s31-native-radio/wifi-rx-default-mode-d75.md).
+Kernel still D74; LOCK_UNKNOWN; no native frame or upstream PR.
+
 ## Update: D74-B native guarded observation physically PASS — 2026-12-07 UTC
 
 Kernel 3d87531ecb637ccb383c7c7fe49a6de1e84684f3.
