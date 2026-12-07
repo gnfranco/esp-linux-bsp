@@ -2,6 +2,23 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D75-A receiving reference confirms default RX mode — 2026-12-07 UTC
+
+D75_REFERENCE_PASS WIFI_BB_CFG=0x10003802 BIT1=SET LOCK_UNKNOWN.
+Two real accepted channel-7 beacons bracket a stable 22 us read pair;
+strict pre/post RF/clock/reset guards, 51/51 PHY words, route 1.
+Linux D74 live MPDU guard sampled that whole word zero.
+This establishes a configuration difference with same-S31 ROM
+semantics, not causality. Four parser test groups and incremental IDF
+build passed. 1023 external beacons, 0 monitor drops, full original
+16 MiB digest, runtime, UART, monitor and exit 0/0 all PASS.
+26/26 manifest items on both hosts, independent reference replay PASS.
+Evidence SHA256 f82891e8123e8b685571b2fb089d36f33de82589d5133da3f282dc0ab32c077a.
+[Report and source](../../experiments/s31-native-radio/wifi-rx-default-mode-d75.md).
+GO D75-B default-off single-bit 0→2→0 under scoped guard/rollback;
+NO write of unrelated 0x10003800. Kernel baseline D74 not yet changed
+or physically qualified. No native beacon, no upstream PR.
+
 ## Update: D75-A physical S31 default RX-mode source — 2026-12-07 UTC
 
 D75_ROM_SOURCE_PASS: original running Linux, O_RDONLY mask-ROM

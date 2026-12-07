@@ -77,3 +77,52 @@ source is not yet a demonstrated native hardware causal fix.
 
 This checkpoint is a physical ROM-source PASS, not reference
 correlation or native reception. No kernel changes or upstream PR.
+
+## D75-A — receiving reference correlation physically PASS
+
+The pinned D74 raw-first reference was narrowed to a single guarded
+pair of BB_CFG reads, removing both the raw MPDU read and SDK getter.
+No added configuration stores, no SDK edits or ROM calls, no deliberate
+TX, association, active scan or probe request. Official SDK calibration
+may emit RF. Four parser test groups (both bit states, additional
+beacons, invalid/mismatched guard/word/chronology, malformed/duplicate/
+missing evidence) passed. Incremental IDF build on Linvora passed,
+source and validators under [d75/reference](d75/reference/README.md).
+
+- Channel 7/2442 MHz, two independently accepted beacons, first
+  624012 us and second 726416 us; 4 rejected metadata records,
+  no saturation. 400000 us capture window; 51/51 PHY words valid.
+- BB_CFG matched `10003802/10003802`, 624982–625004 us (22 us),
+  count 1 before and after, pre/post clock `0038e7ff`, reset 0,
+  RF guards true. Later accepted beacon after the pair.
+- `D75_REFERENCE_PASS WIFI_BB_CFG=0x10003802 BIT1=SET LOCK_UNKNOWN`.
+  D74 native both live RX MPDU samples' pre/post guards required
+  two reads of `00000000`. This is a confirmed, discrete configuration
+  difference, not evidence that the bit alone suffices.
+- IDF ELF SHA256 `bcaa3c7cf0f0ff05b0c0ad64120b2161baa66f101ec107fad64eb5c186194535`;
+  app `2bf709b7c33ae4b62b8373561bd55c49557522b9824ec7b999bdcfa97e30a953`;
+  candidate 16 MiB `23c5853ddbada39a510338ab47bd1be837bd2442562366fa3f2fa4fd5effce83`.
+  First delta package rejected incorrect base hash before writing.
+  Corrected transport script tested independently on Linvora; v2
+  package SHA256 `d17d2762d5a0422f15bcf8807326ebdc2ce00f9cb6c4a7299d876f70b808fe65`.
+- 1023 external monitor beacons, 0 drops. Candidate full digest
+  before and after capture passed. Original full digest
+  `552cbe46d4cba1382fda72bda243d79f3428644e34e48b47f6a0e9d9f34e2494`
+  verified after all-span restore; original runtime, kernel fault
+  screen, UART_FREE and monitor cleanup passed. Exit 0/0.
+- Private archive SHA256
+  `f82891e8123e8b685571b2fb089d36f33de82589d5133da3f282dc0ab32c077a`;
+  26/26 manifest entries verified on both hosts, independent reference
+  replay passed. W510 qualification-20261204/d75-reference-idf;
+  Linvora wifi-first-20261127/d75-lifecycle/reference-evidence.
+
+Codex native readiness audit: conditional GO, now reference condition
+met. Implement default-off D75 on full D74/D73 profile, only exact
+`0→2→0` for validated single bit 1. Keep all other bits zero (no
+`0x10003800` copy). Use existing owned SYS aperture and scoped
+joint guard with phase/attempt journal, independent clock/RF/lease/TX
+guards, D73 gate 7 before SET/MAC enable and verified MAC disable
+before BB restore, then D73/D72/D71/FE/policy inverses. Preserve strict
+zero checks outside that scope, including the other pre-RX paths.
+No speculative analog changes. Require software QA and physical
+rollback before a D75-B qualification claim.
