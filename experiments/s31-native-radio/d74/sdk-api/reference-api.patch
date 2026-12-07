@@ -1,0 +1,97 @@
+--- a/main/reference.c
++++ b/main/reference.c
+@@ -4,0 +5,2 @@
++#include <stddef.h>
++#include "esp_private/esp_wifi_he_private.h"
+@@ -29,2 +31,2 @@
+-    WINDOW_US = 200000,
+-    MAX_WINDOW_US = 300000,
++    WINDOW_US = 400000,
++    MAX_WINDOW_US = 500000,
+@@ -235,0 +238,82 @@
++/* D74: one SDK-mediated observation, never from the RX callback. */
++_Static_assert(sizeof(esp_test_hw_rx_statistics_t) == 92, "S31 statistics ABI");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, rx_mpdu) == 12, "S31 MPDU offset");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, rx_end_cnt) == 14, "S31 RX end offset");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, rx_datasuc) == 16, "S31 data offset");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, brx_err_agc) == 40, "S31 AGC offset");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, brx_err) == 42, "S31 BRX offset");
++_Static_assert(offsetof(esp_test_hw_rx_statistics_t, nrx_err) == 44, "S31 NRX offset");
++_Static_assert(MODEM_SYSCON_CLK_CONF1_REG == 0x20109c14, "S31 clock");
++_Static_assert(MODEM_SYSCON_MODEM_RST_CONF_REG == 0x20109c10, "S31 reset");
++
++static struct {
++    bool attempted;
++    bool called;
++    bool pre_ok;
++    bool post_ok;
++    int64_t begin_us;
++    int64_t end_us;
++    unsigned before;
++    unsigned after;
++    uint32_t clk_pre, rst_pre, clk_post, rst_post;
++    esp_err_t status;
++    esp_test_hw_rx_statistics_t hw;
++} observation;
++
++static unsigned beacon_count(void)
++{
++    portENTER_CRITICAL(&counts_lock);
++    unsigned count = rx.count[BEACON];
++    portEXIT_CRITICAL(&counts_lock);
++    return count;
++}
++
++static bool mac_guard(uint32_t *clock, uint32_t *reset)
++{
++    const uint32_t required = MODEM_SYSCON_CLK_WIFI_APB_EN |
++        MODEM_SYSCON_CLK_WIFIMAC_EN;
++    const uint32_t blocked = MODEM_SYSCON_RST_WIFIMAC | MODEM_SYSCON_RST_WIFIBB;
++    if (!live_rf_active())
++        return false;
++    *clock = REG_READ(MODEM_SYSCON_CLK_CONF1_REG);
++    *reset = REG_READ(MODEM_SYSCON_MODEM_RST_CONF_REG);
++    return *clock != UINT32_MAX && *reset != UINT32_MAX &&
++        (*clock & required) == required && !(*reset & blocked) &&
++        live_rf_active();
++}
++
++static void observe_once(void)
++{
++    if (observation.attempted || !beacon_count() ||
++        esp_timer_get_time() >= rx.deadline_us - 20000)
++        return;
++
++    observation.attempted = true;
++    observation.before = beacon_count();
++    observation.pre_ok = mac_guard(&observation.clk_pre, &observation.rst_pre);
++    observation.begin_us = esp_timer_get_time();
++    if (observation.pre_ok && observation.begin_us < rx.deadline_us - 20000) {
++        observation.called = true;
++        observation.status = esp_test_get_hw_rx_statistics(&observation.hw);
++    }
++    observation.end_us = esp_timer_get_time();
++    observation.post_ok = mac_guard(&observation.clk_post, &observation.rst_post);
++    observation.after = beacon_count();
++}
++
++static void print_observation(void)
++{
++    const esp_test_hw_rx_statistics_t *hw = &observation.hw;
++    printf("D74API attempted=%u called=%u pre=%u post=%u status=%d "
++           "begin_us=%" PRId64 " end_us=%" PRId64 " before=%u after=%u "
++           "clk_pre=%08" PRIx32 " rst_pre=%08" PRIx32
++           " clk_post=%08" PRIx32 " rst_post=%08" PRIx32
++           " mpdu=%u end=%u data=%u agc=%u brx=%u nrx=%u\n",
++           observation.attempted, observation.called, observation.pre_ok,
++           observation.post_ok, observation.status, observation.begin_us,
++           observation.end_us, observation.before, observation.after,
++           observation.clk_pre, observation.rst_pre, observation.clk_post,
++           observation.rst_post, hw->rx_mpdu, hw->rx_end_cnt, hw->rx_datasuc,
++           hw->brx_err_agc, hw->brx_err, hw->nrx_err);
++}
++
+@@ -290,0 +375 @@
++        observe_once();
+@@ -339,0 +425 @@
++    print_observation();
