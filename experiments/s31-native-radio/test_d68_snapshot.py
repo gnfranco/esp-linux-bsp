@@ -197,7 +197,8 @@ static void dev_info(void *dev, const char *fmt, ...)
 struct runtime {
     struct { struct { struct { unsigned long long generation; } live; } lease; } session;
 };
-struct s31_icg_bench { void *pmu, *ana, *rx_agc, *lp_aon; };
+struct s31_icg_bench { void *pmu, *ana, *rx_agc, *lp_aon, *hp, *timg0, *timg_tee, *timg_pms_self, *timg_pms_timer; };
+static void udelay(unsigned usec) { (void)usec; assert(!"unexpected TIMG0 delay"); }
 static int regmap_read(void *map, unsigned offset, u32 *word)
 {
     /* D70-B is default-off in this legacy window model. */
@@ -366,7 +367,7 @@ int main(void)
         u32 expected[] = {0x0005b000, 42, 0x0001e7c0};
         struct s31_mac_rx_window w = {};
         struct runtime r = {.session.lease.live.generation = 1};
-        struct s31_icg_bench b = {pmu, case_id == 7 ? NULL : ana, agc, NULL};
+        struct s31_icg_bench b = {.pmu = pmu, .ana = case_id == 7 ? NULL : ana, .rx_agc = agc};
         struct s31_prepared_bench p = {
             .b = &b, .runtime = &r, .sys = sys, .lp = lp,
             .worker_mac_on_rx_phy_snapshot = case_id != 0 && case_id != COEX_NO_SNAPSHOT,

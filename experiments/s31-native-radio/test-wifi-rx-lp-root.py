@@ -10,9 +10,9 @@ source = (Path(sys.argv[1]) / "drivers/soc/esp32s31-wifi-irq.c").read_text()
 definitions = source[source.index("#define S31_LP_AON_ROOT_CLK_CONF"):
                      source.index("struct s31_mac_rx_window {")]
 collector = source[source.index("static void s31_rx_lp_root_capture("):
-                   source.index("/* Call only at an existing successful window guard")]
+                   source.index("/* The exact D70-B native policy")]
 dispatch = source[source.index("\tif (p->worker_mac_on_rx_lp_root)"):
-                  source.index("\n}", source.index("\tif (p->worker_mac_on_rx_lp_root)"))]
+                  source.index("\n\ts31_rx_timg_capture(rc, sample, fe);")]
 prefix = r"""
 #include <assert.h>
 #include <stdbool.h>

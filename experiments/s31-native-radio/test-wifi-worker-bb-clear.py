@@ -444,6 +444,7 @@ typedef u32 dma_addr_t;
 #define get_dma_ops(dev) NULL
 #define device_iommu_mapped(dev) false
 struct device { struct device_node *of_node; };
+static bool of_property_present(const struct device_node *np,const char *key);
 static struct platform_device { struct device dev; } dma_pdev;
 static struct platform_device *s31_owner_bound=&dma_pdev;
 static volatile u64 dma_translation;
@@ -1052,7 +1053,7 @@ struct s31_runtime {
     u64 deadline_ms, serviced_ms, started_ms;
 };
 struct s31_prepared_bench;
-struct s31_icg_bench {bool granted; struct s31_prepared_bench *runtime_owner; void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe,*rx_noise[2]; unsigned sar_checks;};
+struct s31_icg_bench {bool granted; struct s31_prepared_bench *runtime_owner; void *fe,*pmu,*ana,*bb80,*lp_aon,*lp_peri,*tsens,*cmd_ram,*fe_update,*rx_agc,*rx_bb_a4,*rx_bb,*rx_fe,*rx_noise[2],*hp,*timg0,*timg_tee,*timg_pms_self,*timg_pms_timer; unsigned sar_checks;};
 struct work_struct {int unused;};
 #define to_delayed_work(work) (work)
 """ + freq_ana_enum + r"""
@@ -2270,6 +2271,7 @@ typedef u64 ktime_t;
 static ktime_t ktime_get(void){return now_us + (policy_started && policy_case==POLICY_LOCAL ? 1000001 : 0);}
 static ktime_t ktime_add_us(ktime_t t,u64 us){return t+us;}
 static s64 ktime_us_delta(ktime_t later,ktime_t earlier){return (s64)later-(s64)earlier;}
+static s64 ktime_to_ms(ktime_t t){return (s64)t / 1000;}
 static int ktime_compare(ktime_t a,ktime_t b){return (a>b)-(a<b);}
 static bool ktime_before(ktime_t a,ktime_t b){return a<b;}
 static bool cpu_online(unsigned cpu){return cpu==0 || (measure_case!=MEASURE_HART && !rc_hart_lost);}

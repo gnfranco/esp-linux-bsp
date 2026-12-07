@@ -1,5 +1,47 @@
 # Native S31 Wi-Fi execution checkpoint — 2026-12-06
 
+## Update: D70-B2 complete on silicon — 2026-12-07 UTC
+
+Kernel 1f29a141523a9f9c5cbaad467741c77c5c4592df: default-off,
+read-only TIMG0 periodic calibration diagnostic, exact retained-boot
+clock/access/config guards and independent parser. Full native
+RC_SLOW liveness established, with count movement in every phase:
+
+| Phase | Counts |
+|---|---|
+| PRE | 262/264/263/264/263 |
+| POST_RX | 263/263/262/262/264 |
+| POST_WINDOW | 263/263/263/262/263 |
+
+15/15 valid, approx 151.5–152.7 kHz against 40 MHz XTAL.
+D70B2_TIMG0_DIAGNOSTIC_PASS RC_SLOW=LIVE_OBSERVED, 51/51 D68
+reads valid, route 0/gate 4, LOCK_UNKNOWN. No additional MMIO
+writes. The previous failure-only SAR2/XTAL diagnostic run
+completed pre-RX and showed live PRE but refused dynamic CALICFG
+bit15 (RDY, RO in pinned S31 header; remaining trailing reads
+unsampled). Correction masks ONLY RDY in config comparison,
+preserves raw word and every other bit/guard; no deadline changes.
+
+200000 us requested, 571349 us worker elapsed; unchanged DMA
+descriptors and buffers, no frame evidence. 1607 independent
+channel-7 beacons, zero capture drops. Full original flash digest,
+runtime and UART-free PASS, FINAL_STATUS=0. Evidence archive
+SHA-256 ace458547bb93ba2ded7f0efa3ec581125c80044767d7b6054a538ce28fc5265;
+27/27 manifest files and independent decoder reverified Linvora.
+116 legacy model markers, optimized/sanitized focused tests,
+parser, strict checkpatch and RV32 XIP build PASS.
+[D70-B2 report](../../experiments/s31-native-radio/wifi-runtime-worker-timg0-d70b2.md).
+
+**Next D71:** [audited native WIFIPWR source selector](../../experiments/s31-native-radio/wifi-runtime-worker-wifipwr-route-d71-audit.md)
+only: default-off isolated bit 0 of WIFI_LP_CLK_CONF, while both
+WIFIPWR and COEX enable and force bits clear, PRE liveness and
+unchanged policy guarded. Verify exact inverse. Then separate
+WIFIPWR gate trial, not both changes at once. No direct delivery
+or RFPLL-lock claim. No native beacon yet. No upstream PR. All
+compilation and software QA on Linvora-dev; W510 bench only.
+The hold in earlier D70-B2 checkpoints is now satisfied.
+
+
 ## Update: D70-B2 native checkpoint — 2026-12-07 UTC
 
 Original-flash U-Boot read-only TIMG0 preflight measured periodic VALID
