@@ -2,6 +2,25 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D79 source-backed CCA lifecycle NO-GO / ROM source PASS — 2026-12-08 UTC
+
+D79-A/B Codex audits rc=0: CCA pair 20107c5c/60 and separate
+control 20107c58 have explicit S31 ROM accessors, no confirmed
+ordinary RX arm, update/read side effect, bit27/reset/retention
+contract; no passive physical sampler GO. D79-C source-only
+original Linux probe, 2/2 dispatches, 256/256 paired words,
+105 overlapping words same; five parser groups and independent
+replay PASS. No flash write, same boot ID/runtime, UART free.
+7/7 private evidence files both hosts, archive
+23c75497fc2ca604fb4f99c18868af872b4afecaeaf1215db170cda993760664.
+ic_mac_init 2f82c294..2f82c2f0 leaf, ic_mac_deinit
+2f82c2f0..2f82c396; no direct access to CCA words. Two unresolved
+deinit ROM callbacks. New exact init RMW at 2010d83c[20:17]=4,
+not established RX dependent; D80 read-only ownership/safety audit.
+[Report, source and strict parser](../../experiments/s31-native-radio/wifi-rx-cca-lifecycle-d79.md).
+Kernel remains D78-B 49a9d9cbd178. No native beacon, no speculative
+configuration writes, no upstream PR.
+
 ## Update: D78-B native paired BRX/MPDU valid, zero inconclusive — 2026-12-08 UTC
 
 Kernel [49a9d9cbd178](https://github.com/gnfranco/linux/commit/49a9d9cbd17852ac7d29ef232bf55ef32a74cacf).
