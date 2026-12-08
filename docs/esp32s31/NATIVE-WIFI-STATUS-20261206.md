@@ -2,6 +2,18 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D89-A MAC DMA access source gate NO-GO — 2026-12-08 UTC
+
+Source-only audit, timeout 124; independent verification of
+pinned SDK headers, TRM and OpenSBI source. Boot source already
+intends broad SRAM APM grants; application-time Wi-Fi master
+route/access not established. HP_MEM_APM has six RO exception
+status/info tuples and separate WT clears; specific Wi-Fi path,
+clock, access, retention and ownership not qualified. Do not
+change permissions or attempt speculative MMIO. No bench access;
+D88 remains last physical qualification. No native beacon.
+[Report](../../experiments/s31-native-radio/wifi-rx-dma-access-d89a.md).
+
 ## Update: D88 full-span passive RX DMA observer diagnostic PASS — 2026-12-08 UTC
 
 Linux `14e3401056b7b9be0332a72f280b6a3699ce7dd5`.
