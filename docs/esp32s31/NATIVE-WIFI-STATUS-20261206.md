@@ -2,6 +2,26 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D88 full-span passive RX DMA observer diagnostic PASS — 2026-12-08 UTC
+
+Linux `14e3401056b7b9be0332a72f280b6a3699ce7dd5`.
+The historical DMA sample covered only 128/2216 bytes per buffer.
+D88 counts nonzero bytes at all remaining 2088 offsets per buffer
+at the three existing samples; no new MMIO/DT/RF configuration.
+Codex source/implementation timeouts 124; exact extracted tests,
+focused models/parsers, 128/128 previous model markers,
+strict checkpatch and incremental XIP build independently PASS.
+Physical: four tail triples 0/0/0; all descriptors and prefixes
+unchanged, NEXT/LAST/EVENT, MPDU and BRX zero. 424840 us effective
+window, D75/D73/D72/D71/FE/analog inverse pass. 1538 external
+beacons, zero monitor drops, complete original flash digest and
+runtime restored, UART free, launch/final 0. 25/25 evidence hashes
+verified both hosts, independently replayed.
+[Report and source/test links](../../experiments/s31-native-radio/wifi-rx-dma-full-span-d88.md).
+No native beacon. Do not repeat unchanged RF tests; next source
+gate: effective MAC DMA bus permission/ownership or safe PHY
+lifecycle prerequisite. No upstream PR.
+
 ## Update: D87-A reference startup trace safety NO-GO — 2026-12-08 UTC
 
 Two directed Codex audits rc=0. Candidate witness

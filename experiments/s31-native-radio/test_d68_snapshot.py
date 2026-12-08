@@ -372,6 +372,15 @@ static unsigned s31_worker_mac_rx_window_report(struct s31_rc_trial *rc,
     *changed = w->after[0].desc[0] != w->before.desc[0];
     return 0;
 }
+static unsigned tail_reports;
+
+static void s31_worker_mac_rx_window_report_tail(struct s31_rc_trial *rc,
+                                                 const struct s31_mac_rx_window *w)
+{
+    assert(rc && w->after[0].desc[0] == dma_data[0]);
+    assert(hw_ctrl == 0x0005b000 && policy == 0x0001e7c0 && !rc->p->mac_rx_coex_on);
+    tail_reports++;
+}
 static int s31_worker_mac_rx_sniffer(struct s31_rc_trial *rc, u32 *expected,
                                    const u8 *cpu, dma_addr_t dma, u32 baseline, bool install)
 {
@@ -462,7 +471,9 @@ int main(void)
         snapshot_guard = true;
         first_dma_check_after_hold = false;
 
+        tail_reports = 0;
         int ret = s31_worker_mac_rx_window_trial(&rc, &reload, &w, expected, dma_data, 1, 42);
+        assert(tail_reports == (ret == 0));
         assert(!first_dma_check_after_hold);
         if (case_id < ROUTE_ZERO)
             assert(!route_reads && !route_logs);
