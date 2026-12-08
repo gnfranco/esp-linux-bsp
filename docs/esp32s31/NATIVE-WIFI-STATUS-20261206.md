@@ -2,6 +2,24 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D86-C unfiltered instruction-PC delivery demonstrated / strict full trace FAIL — 2026-12-08 UTC
+
+Dedicated cold no-Wi-Fi image, Codex rc=0, incremental IDF
+build and 8 host test groups PASS. Five-instruction assembly
+window, filter=0 always match. Physical 48-byte capture,
+root 0 -> 3 -> 0, TRACE0/1 defaults restored, idle/raw=0,
+canaries and tail valid. Strict parser rc=1; independent
+S31 TRM §1.5.5 anchor-boundary partial inspection confirms
+index 1 sync PC 4000a1e4, exact first instruction after ON.
+Format 2, support ordering and trailing zero fill unresolved;
+not a complete trace qualification. 820 external beacons,
+zero kernel drops; full 16MiB flash/runtime restored,
+UART free, 34/34 evidence hashes verified both hosts.
+Next discriminator: linked byte-address range filter excluding
+the first unfiltered PC, no new modem writes.
+[Report](../../experiments/s31-native-radio/wifi-trace-unfiltered-d86c.md).
+Kernel 49a9d9cbd178 unchanged; no native beacon or upstream PR.
+
 ## Update: D86-B cold TRACE0 physical transport PASS / PC semantics FAIL — 2026-12-08 UTC
 
 Dedicated non-Wi-Fi cold app: Codex focused review rc=0;
