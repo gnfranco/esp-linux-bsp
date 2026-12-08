@@ -2,6 +2,22 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D86-A trace source contract / host parser PASS — 2026-12-08 UTC
+
+Official S31 TRM v0.2: MEM_MONITOR logs RAM writes only;
+BUS_MONITOR peripheral region watch is IRQ/context, not
+ordered data trace. TRACE0/1 implement PC-filtered nonstall
+instruction trace to SRAM, not MMIO values. Pinned SDK
+headers present but S31 trace driver/caps absent.
+Directed broad Codex audit timed out (124), independently
+checked TRM/headers; focused preflight rc=0 and four host
+parser test groups PASS (synthetic only). Abort-only app
+not flashed. Arbitrary live trace programming NO-GO;
+cold-boot isolated qualification under focused review.
+[Report and host source](../../experiments/s31-native-radio/wifi-trace-observability-d86.md).
+Kernel 49a9d9cbd178 unchanged; no new MMIO, physical
+capture, native beacon or upstream PR.
+
 ## Update: D85 MAC/BB enable bit28 source PASS / native write NO-GO — 2026-12-08 UTC
 
 Directed offline Codex audit rc=0, pinned receiving ELF
