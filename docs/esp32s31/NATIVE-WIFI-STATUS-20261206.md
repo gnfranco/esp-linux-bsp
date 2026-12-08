@@ -2,6 +2,25 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D86-D range-start witness supported / strict whole stream FAIL — 2026-12-08 UTC
+
+Same D86-C probe/linked PCs, range comparator iaddr
+4000a1ec–4000a1f4, P>= / S<= / P&&S, notify off.
+Codex rc=0 and 9/9 host groups, incremental IDF build PASS.
+Physical 48 bytes, cold guards and exact TRACE0/1/root
+rollback PASS. Independent strict replay rc=1; anchor
+prefix inspector confirms index-1 sync PC 4000a1ec
+(exact first allowed, prior unfiltered PC 4000a1e4).
+D86D PARTIAL RANGE_START_SUPPORTED; 21-byte suffix opaque,
+not complete trace decoder or live Wi-Fi qualification.
+700 external beacons, 0 monitor kernel drops. Original
+full flash/runtime restored, UART free, 34/34 evidence
+hashes verified both hosts. Conditional D87 target ROM
+2f827844–2f827848, bit28 store execution before promisc;
+firm startup stop/deadline audit pending, no RF writes.
+[Report](../../experiments/s31-native-radio/wifi-trace-range-d86d.md).
+Kernel 49a9d9cbd178 unchanged; no native beacon/upstream PR.
+
 ## Update: D86-C unfiltered instruction-PC delivery demonstrated / strict full trace FAIL — 2026-12-08 UTC
 
 Dedicated cold no-Wi-Fi image, Codex rc=0, incremental IDF
