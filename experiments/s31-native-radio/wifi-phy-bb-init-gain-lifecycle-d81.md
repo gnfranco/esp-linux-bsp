@@ -97,7 +97,8 @@ issued strobes, not gain RAM contents or calibrated gain.
 In the pinned receiving ELF, `phy_rx_table_init` initializes
 phy_param bytes +288/+289 to 79/79. `phy_bb_init` then calls
 `phy_set_rx_gain_table` at 400111b8 (target 40012f34).
-The latter tests FE 20100434[9] before the generation path. Two calls
+The latter tests RAM phy_param+0xa4[9] before the generation path
+(D82-B correction; separate FE 20100434 load supplies restoration bits). Two calls
 to `phy_gen_rx_gain_table` (40013098/d2) cap the returned indices at
 79, store +289/+288, pass index+1 to `phy_wr_rx_gain_mem_new`
 (400130be/f8), and set the RAM flag at phy_param+0xa4 bit9 after

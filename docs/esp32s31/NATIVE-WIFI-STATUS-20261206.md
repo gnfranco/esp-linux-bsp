@@ -2,6 +2,25 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D82-A gain-index ROM source PASS / D82-B RAM feasibility GO — 2026-12-08 UTC
+
+Single exact D81 JAL caller 2f823f10 word 1c9030ef to 2f8278d8,
+128/128 paired words, seven parser groups, same boot/runtime,
+no flash/peripheral access, UART free. 7/7 private evidence files
+both hosts, archive
+a75012e497d31bc530603b6aec0be02d08db610527ea6f35d75c5e01adf09b2d.
+216-byte leaf maps live +289/+288 to 2010713c/20107094/
+2010702c/201008bc, native fixed 79/79 bootstrap. Source-proven
+dependency, not functional AGC or calibrated gain.
+D82-B Codex rc=0: correction D81 branch is RAM phy_param+0xa4[9],
+not FE 20100434[9]. GO paired bounded RAM observation PRE and
+beacon-bracketed LIVE in receiving IDF only, no extra MMIO.
+Generation marker may be retained, no fresh calibration or
+gain-memory proof, no copying to Linux.
+[Report and source](../../experiments/s31-native-radio/wifi-phy-gain-index-consumer-d82.md).
+Reference implementation pending; kernel 49a9d9cbd178 unchanged,
+no native beacon, no speculative configuration or upstream PR.
+
 ## Update: D81 PHY/BB initialization source PASS / new MMIO NO-GO — 2026-12-08 UTC
 
 D81-A/C directed Codex audits rc=0; D81-B bounded source-only
