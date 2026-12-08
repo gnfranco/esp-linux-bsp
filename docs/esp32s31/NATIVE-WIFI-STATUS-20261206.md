@@ -2,6 +2,21 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D80 MAC modem-power init field NO-GO — 2026-12-08 UTC
+
+D80 directed read-only Codex audit rc=0; MODEM_PWR_BASE+0x83c
+word 2010d83c owns TBTT auto-period and wakeup-protect fields;
+ROM ic_mac_init [20:17]=4, exact field name/semantic unknown.
+No proven active RX dependency, CPU access clock/power/isolation/
+reset, Wi-Fi PM owner or standalone read side-effect contract.
+After re-init 4 cannot distinguish retention from known rewrite.
+NO-GO physical read or write; CCA remains NO-GO. No new flash/MMIO.
+[Detailed audit](../../experiments/s31-native-radio/wifi-mac-modem-power-init-field-d80.md).
+Kernel D78-B 49a9d9cbd178, original platform restored and UART free;
+no native beacon. Pursue only a source-backed discriminant with
+complete safe access contract; no repetitive snapshots, no speculative
+analog/clock/AGC/PBUS/tracking, no upstream PR.
+
 ## Update: D79 source-backed CCA lifecycle NO-GO / ROM source PASS — 2026-12-08 UTC
 
 D79-A/B Codex audits rc=0: CCA pair 20107c5c/60 and separate
