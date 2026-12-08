@@ -2,6 +2,27 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D81 PHY/BB initialization source PASS / new MMIO NO-GO — 2026-12-08 UTC
+
+D81-A/C directed Codex audits rc=0; D81-B bounded source-only
+physical recovery on original Linux ECO0, 2/2 dispatch entries,
+256/256 paired words, same boot and runtime, UART free, no flash
+or peripheral access. 5 parser groups and independent replay PASS.
+7/7 private evidence files verified both hosts; archive
+22cfc043ac3096759730bbe9affa33be34fed0c5977f85078b35ccdcfe7dcb68.
+phy_bb_agc_reg_update leaf 166 bytes, 14/15 stores already native;
+exact omitted 20109c18 OR 3800, writer now source-proven, RX/bit
+function not established. D75 scoped bit1 only. phy_reg_init
+82-byte wrapper, 11 calls and tail, passes RAM +289/+288 to
+2f8278d8, missing callee body. Receiving ELF has subsequent
+runtime RX-gain generation/programming, native fixed bootstrap.
+Late-read/MMIO NO-GO, no repeated snapshot, no copied settings.
+[Report, source and strict parser](../../experiments/s31-native-radio/wifi-phy-bb-init-gain-lifecycle-d81.md).
+D82 focused feasibility: bounded RAM lifecycle observation in
+receiving IDF, and/or resolve single parameter consumer 2f8278d8.
+Kernel remains 49a9d9cbd178; no native beacon, no LOCK proof,
+no upstream PR.
+
 ## Update: D80 MAC modem-power init field NO-GO — 2026-12-08 UTC
 
 D80 directed read-only Codex audit rc=0; MODEM_PWR_BASE+0x83c
