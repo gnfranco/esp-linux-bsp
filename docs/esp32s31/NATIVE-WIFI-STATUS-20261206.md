@@ -2,6 +2,23 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D83 gain generator host model PASS / native writes NO-GO — 2026-12-08 UTC
+
+Directed Codex audit rc=0; reused local Orion ECO0 ROM archive,
+manifest hash matched and 3 physical ranges matched byte-for-byte.
+Generator dispatch 2f8014e0 -> 2f826814, 312-byte archived body,
+only caller arrays and encoding lookup on diagnostics-off path.
+Host-only independent model with synthetic data, 11 test groups
+PASS incl. transition, packing, sentinel and invalid capacity.
+Writer requires independent S31 segment/RF lookup input and
+calibrated DC/IQ coefficients, PBUS/power/RX/TX lifecycle.
+No documented safe native writer contract or coefficient provenance.
+NO-GO native gain writes or copying 75/71; no new MMIO/flash.
+[Report and synthetic model](../../experiments/s31-native-radio/wifi-rx-gain-generator-contract-d83.md).
+Kernel 49a9d9cbd178 unchanged. Next source-backed calibration
+provenance or orthogonal discriminant; no repeated DMA-zero trial,
+no speculative analog controls, no native beacon, no upstream PR.
+
 ## Update: D82-C receiving RX gain lifecycle PASS — 2026-12-08 UTC
 
 Nine focused parser groups and pinned incremental IDF build PASS.
