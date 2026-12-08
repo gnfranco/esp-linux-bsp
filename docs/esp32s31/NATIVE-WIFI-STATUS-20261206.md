@@ -2,6 +2,25 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D85 MAC/BB enable bit28 source PASS / native write NO-GO — 2026-12-08 UTC
+
+Directed offline Codex audit rc=0, pinned receiving ELF
+and archived ECO0 ROM verified, 3 physical ranges matched.
+Named phy_mac_enable_bb 2f8013d0 -> 2f827836, 42-byte
+archive leaf sets 20109c18 bit28, clears/sets bit1 by fresh RMW.
+phy_reg_init tail after 11 calls, cold init before AGC OR3800;
+three linked tracking callers after gain/channel/calibration.
+Ordinary Wi-Fi bit1 gate/retention/RF close preserve bit28;
+no explicit bit28 clear, no proven late isolated bit28 set
+with 3800 clear, TX guard sufficiency or safe inverse.
+NO-GO new MMIO or native test. Non-halting address-filtered
+reference write trace could establish lifecycle if qualified;
+no facility established, no repetitive snapshot.
+[Report](../../experiments/s31-native-radio/wifi-mac-bb-enable-bit28-d85.md).
+Kernel 49a9d9cbd178 unchanged, original runtime restored,
+UART free; no native beacon, no speculative RF/AGC/clock
+writes, no upstream PR.
+
 ## Update: D84 calibration provenance / RX saturation live access NO-GO — 2026-12-08 UTC
 
 Directed offline Codex audit rc=0; pinned SDK/reference and
