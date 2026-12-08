@@ -2,6 +2,23 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D78-A BRX_ERR isolated reference PASS — 2026-12-08 UTC
+
+Directed S31 audit selected 20104314 low10 BRX_ERR. Incremental pinned
+IDF and 5 parser groups PASS. Physical raw word 00000008 exactly equals
+SDK BRX=8, MPDU=11; four actual validated beacons, three after reader,
+exact clock/reset/RF guards, 51/51 PHY and route PASS, 400 ms.
+D78BRX_S31_BRX_ERR_RAW_BEFORE_SDK_PASS RX_AFTER=OBSERVED LOCK_UNKNOWN.
+931 external monitor beacons, zero kernel drops; candidate post-digest,
+original full flash and runtime restored, UART/monitor cleanup, exit 0/0.
+29/29 evidence files and independent replay verified both hosts.
+Archive 24a191c42d67fd6bee39e5cf4f9175945a43bd4e1f4d7fdd3926d99168b953c5.
+[Report/source](../../experiments/s31-native-radio/wifi-rx-brx-error-d78.md).
+D78-B conditional design audit GO same existing D75 late guard with
+separate 4-byte claim and one BRX read after MPDU, cutoff/lease recheck.
+No new configuration write; implementation and full QA pending.
+Not preamble/packet proof, zero inconclusive, no native beacon.
+
 ## Update: D76 reference partial / D77 clock feasibility NO-GO — 2026-12-07 UTC
 
 D76 incremental IDF build and 4+6 parser groups PASS. Guarded pair
