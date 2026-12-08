@@ -2,6 +2,26 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D82-C receiving RX gain lifecycle PASS — 2026-12-08 UTC
+
+Nine focused parser groups and pinned incremental IDF build PASS.
+ELF exact named 508-byte DRAM symbol, read function 3 byte loads
+plus aligned word bit9, twice per sample; no extra MMIO.
+PRE 391577..391588 us, LIVE 484998..485005 us; first/second
+accepted beacons 478621/678833, exact 400ms RX window; both pairs
+stable +0x120/+0x121=75/71, bit9=1, default_match=1.
+D82GAIN_PASS sampled_agreement, generation marker may be retained,
+lower_index_nonbootstrap. Reference tuple differs from native
+79/79, not gain memory, calibrated RX or causality proof.
+Independent monitor 1010 external beacons, zero drops; original
+full 16MiB digest/runtime restored and UART free, exit 0/0.
+29/29 evidence files both hosts, independent D68/D70/D82 replay PASS;
+archive d1a67ee2bacab4e4417bc4f66635e2898076588ee68ed72a4934b3e4a2f1157e.
+[Report and source](../../experiments/s31-native-radio/wifi-rx-gain-lifecycle-reference-d82.md).
+D83 gain-generation and writer contract audit; no native index
+copy, speculative configuration or upstream PR. Kernel
+49a9d9cbd178 unchanged. No native beacon or RFPLL lock proof.
+
 ## Update: D82-A gain-index ROM source PASS / D82-B RAM feasibility GO — 2026-12-08 UTC
 
 Single exact D81 JAL caller 2f823f10 word 1c9030ef to 2f8278d8,
