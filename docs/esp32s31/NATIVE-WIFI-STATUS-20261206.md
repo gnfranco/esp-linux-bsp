@@ -2,6 +2,21 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D84 calibration provenance / RX saturation live access NO-GO — 2026-12-08 UTC
+
+Directed offline Codex audit rc=0; pinned SDK/reference and
+archived ECO0 ROM hashes, 3 physical ranges matched.
+Official NVS record 1904 bytes opaque, checked version/MAC/size;
+linked 508-byte recovery vs ROM 436-byte recovery, no portable
+native coefficient contract. D82 storage disabled (FULL);
+calibration can use loopback/tone even on recovery lifecycle.
+Orthogonal candidate 201008d0[21:20] consumed by saturation
+check and IQ estimator in calibration; normal-RX update,
+read side-effect and owner/clock/power contract unqualified.
+NO-GO import/reuse or live saturation read, no new MMIO/flash.
+[Report](../../experiments/s31-native-radio/wifi-calibration-provenance-rx-saturation-d84.md).
+Kernel 49a9d9cbd178 unchanged; no native beacon or upstream PR.
+
 ## Update: D83 gain generator host model PASS / native writes NO-GO — 2026-12-08 UTC
 
 Directed Codex audit rc=0; reused local Orion ECO0 ROM archive,
