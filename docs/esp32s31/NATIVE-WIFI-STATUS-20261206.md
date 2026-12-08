@@ -2,6 +2,22 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D86-B cold TRACE0 physical transport PASS / PC semantics FAIL — 2026-12-08 UTC
+
+Dedicated non-Wi-Fi cold app: Codex focused review rc=0;
+incremental IDF build and 4/4 synthetic parser groups PASS.
+Hardware root 0 -> 3 -> 0, TRACE0/1 PRE/POST reset defaults,
+32-byte cursor advance in guarded TCM, idle empty, raw=0.
+Strict parser rejected initial zero bytes; no confirmed match PC.
+Post-capture audit rc=0: anchor-width zeros, support-shaped
+record, undocumented trailing padding; do not relax parser.
+820 external beacons, zero kernel monitor drops. Full 16MiB
+flash and runtime restored; UART free; 34/34 evidence hashes
+verified on both hosts; independent replay rc=1. Next discriminator:
+short bounded unfiltered instruction window, no modem writes.
+[Report](../../experiments/s31-native-radio/wifi-trace-cold-qualification-d86.md).
+Kernel 49a9d9cbd178 unchanged; no native beacon or upstream PR.
+
 ## Update: D86-A trace source contract / host parser PASS — 2026-12-08 UTC
 
 Official S31 TRM v0.2: MEM_MONITOR logs RAM writes only;
