@@ -2,6 +2,26 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D78-B native paired BRX/MPDU valid, zero inconclusive — 2026-12-08 UTC
+
+Kernel [49a9d9cbd178](https://github.com/gnfranco/linux/commit/49a9d9cbd17852ac7d29ef232bf55ef32a74cacf).
+Default-off D75 prerequisite, separate BRX resource, one ordered
+read per stat, cutoff and lease checked between, no new configuration
+writes. Full QA: 128 model markers retaining 126 baseline; optimized
+and ASan/UBSan, focused parser/guard and 3 mutations rejected; final
+Codex review closure GO, checkpatch 0/0/0, incremental XIP PASS.
+Physical D75 0/2/0, fresh RC_SLOW 262/262/263/263/262, one MPDU=0 and
+one BRX=0, both read/valid/pre/post=1, fixed cutoff and complete inverse;
+420993 us elapsed, DMA no changes, LOCK_UNKNOWN, RX=UNVALIDATED.
+D78_BRX_INCONCLUSIVE low10=0 RX=UNVALIDATED. Zero not preamble proof.
+1589 independent beacons, zero monitor kernel drops. Original flash
+digest, runtime, UART and monitor restored, bench/launch 0/0.
+28/28 evidence entries verified both hosts; independent replay exact.
+Archive f4baff6ba37d5cc736f1da4f54353500b58009b22315586c1b8c696cda09d657.
+[Report, hashes and source](../../experiments/s31-native-radio/wifi-runtime-worker-brx-d78.md).
+D79 directed offline earlier PHY/BB discriminator audit; no repeat,
+no speculative MMIO, no upstream PR. No native beacon yet.
+
 ## Update: D78-A BRX_ERR isolated reference PASS — 2026-12-08 UTC
 
 Directed S31 audit selected 20104314 low10 BRX_ERR. Incremental pinned

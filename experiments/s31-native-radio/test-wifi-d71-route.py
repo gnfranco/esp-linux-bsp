@@ -53,7 +53,7 @@ struct s31_prepared_bench {
     bool worker_mac_on_rx_d71, worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
-    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75, worker_mac_on_rx_d78;
     struct runtime *runtime;
     u32 d72_check_gate;
     void *lp, *sys;
@@ -83,7 +83,10 @@ static struct s31_mac_reload reload;
 static bool tx_safe;
 static unsigned stall_after_store_ms;
 static unsigned stall_after_store;
-static unsigned stat_reads;
+static unsigned stat_reads, brx_reads;
+static u32 brx_word;
+static ktime_t mpdu_return_at;
+static bool lose_brx_guard, expire_on_mpdu;
 static bool lose_post_guard, stall_read, prepared_lease;
 static struct runtime runtime;
 static struct s31_icg_bench bench = { aon, pmu, fe };
@@ -169,7 +172,17 @@ static u32 readl(void *reg)
             owner = false;
         if (stall_read)
             now += 250;
+        if (mpdu_return_at)
+            now = mpdu_return_at;
+        if (expire_on_mpdu)
+            outer = now;
         return stat_word;
+    }
+    if (reg == &brx_word) {
+        assert(stat_reads == 1 && !brx_reads++);
+        if (lose_brx_guard)
+            owner = false;
+        return brx_word;
     }
     return *(u32 *)reg ^ (++reads == drift_read);
 }
@@ -231,7 +244,9 @@ static void reset(void)
     control = joint.expected[0] = 0x0005b000;
     rc.deadline = outer = 4000;
     now = guards = reads = writes = 0;
-    stat_reads = reset0 = reset1 = 0;
+    stat_reads = brx_reads = reset0 = reset1 = 0;
+    mpdu_return_at = 0;
+    lose_brx_guard = expire_on_mpdu = prepared.worker_mac_on_rx_d78 = false;
     clk1 = 0x001be7ff;
     runtime.deadline_ms = 4000;
     runtime.session.lease.live.generation = 1;
@@ -618,6 +633,73 @@ static void test_d75_timing(void)
     assert(s31_d75_transition(&rc, false));
 }
 
+static void test_d78(void)
+{
+    enum {
+        OK, LEGACY, STALE, INACTIVE, OWNER, CLOCK, RESET, TX, BB,
+        POST_OWNER, CUTOFF, SHORT_LOCAL, SHORT_LEASE, BETWEEN_LEASE, END,
+    };
+
+    for (unsigned scenario = OK; scenario < END; ++scenario) {
+        struct s31_d74_observer observer = {
+            .reg = &stat_word, .generation = 1, .brx.reg = &brx_word,
+        };
+        bool mpdu = scenario == OK || scenario == POST_OWNER || scenario == CUTOFF ||
+                    scenario == BETWEEN_LEASE;
+        bool brx = scenario == OK || scenario == POST_OWNER;
+
+        start_d75();
+        assert(s31_d75_transition(&rc, true));
+        d75_enable();
+        prepared.worker_mac_on_rx_d78 = true;
+        stat_word = 0x12340006;
+        brx_word = 0x10008;
+        unsigned before_writes = writes + bb_writes + mac_writes;
+
+        s31_d74_observe(&rc, &observer, &pre, NULL, false);
+        assert(!observer.samples[0].attempted);
+        switch (scenario) {
+        case LEGACY: rc.d75 = NULL; break;
+        case STALE: runtime.session.lease.live.generation++; break;
+        case INACTIVE: d75.active = false; break;
+        case OWNER: owner = false; break;
+        case CLOCK: clk1 ^= 1; break;
+        case RESET: reset0 = 1; break;
+        case TX: tx_safe = false; break;
+        case BB: bb_word = 0; break;
+        case POST_OWNER: lose_brx_guard = true; break;
+        /* The mock increments time at ktime_get(), including MPDU end. */
+        case CUTOFF: mpdu_return_at = now + S31_D74_SAMPLE_MS - 1; break;
+        case BETWEEN_LEASE: expire_on_mpdu = true; break;
+        case SHORT_LOCAL:
+            rc.deadline = now + 1 + S31_D74_SAMPLE_MS + S31_D74_INVERSE_MS + S31_D75_INVERSE_MS;
+            break;
+        case SHORT_LEASE:
+            outer = now + 1 + rc.reserve + S31_D74_SAMPLE_MS +
+                    S31_D74_INVERSE_MS + S31_D75_INVERSE_MS;
+            break;
+        }
+        s31_d74_observe(&rc, &observer, &pre, NULL, true);
+        s31_d74_observe(&rc, &observer, &pre, NULL, true);
+        assert(stat_reads == mpdu && brx_reads == brx);
+        assert(observer.samples[1].valid == (scenario == OK));
+        if (scenario == BETWEEN_LEASE) {
+            assert(!strcmp(observer.samples[1].reason, "between-loads"));
+            assert(observer.samples[1].end < observer.samples[1].cutoff);
+        }
+        assert(writes + bb_writes + mac_writes == before_writes);
+        if (scenario == OK) {
+            assert(d75.mpdu_before.at <= observer.brx.mpdu_begin &&
+                   observer.brx.mpdu_begin <= observer.brx.mpdu_end &&
+                   observer.brx.mpdu_end <= observer.brx.brx_begin &&
+                   observer.brx.brx_begin <= observer.brx.brx_end &&
+                   observer.brx.brx_end <= d75.mpdu_after.at &&
+                   observer.samples[1].end < observer.samples[1].cutoff);
+        }
+    }
+    puts("D78_SLOT_GUARD_MODEL_PASS");
+}
+
 static void test_d75(void)
 {
     start_d75();
@@ -720,6 +802,7 @@ static void test_d75(void)
     bb_word |= BIT(12);
     assert(!s31_d75_transition(&rc, false) && bb_word == 0x1002 && bb_writes == 1);
     test_d75_timing();
+    test_d78();
     puts("D75_BB_EDGE_MODEL_PASS");
 }
 

@@ -224,7 +224,7 @@ struct s31_prepared_bench {
     struct s31_prepared_journal journal;
     bool worker_mac_on_rx_d72, mac_rx_wifipwr_on;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
-    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75, worker_mac_on_rx_d78;
     u32 d72_check_gate;
     unsigned mac_clock_attempted;
     struct { unsigned commands; } rx_pbus;
@@ -254,6 +254,8 @@ stubs = r"""
 /* D75 is default-off in this legacy window model. D75 edge logic is
  * extracted and independently exercised by test-wifi-d71-route.py.
  * Every D75-only stub must trap if a legacy path enters it. */
+static bool s31_d75_scope(const struct s31_rc_trial *rc)
+{ (void)rc; assert(!"D78 disabled"); return false; }
 static bool s31_d75_bb_read(const struct s31_rc_trial *rc, struct s31_d75_pair *pair)
 { (void)rc; (void)pair; assert(!"D75 disabled"); return false; }
 static bool s31_d75_time(const struct s31_rc_trial *rc, unsigned ms)

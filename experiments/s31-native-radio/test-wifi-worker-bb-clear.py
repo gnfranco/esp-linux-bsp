@@ -642,6 +642,13 @@ enum d75_case {
     D75_DROP_ENABLE, D75_DROP_DISABLE, D75_DROP_RESTORE, D75_END,
 };
 static unsigned d75_case, d75_bb_stores, d75_lp_stores, d75_timg_reads, d75_mpdu_reads;
+enum {
+    D78_OK=1, D78_MPDU_CLAIM, D78_MPDU_MAP, D78_BRX_CLAIM, D78_BRX_MAP,
+    D78_MPDU_CUTOFF, D78_BRX_CUTOFF, D78_MPDU_ONES, D78_BRX_ONES, D78_PREPIN, D78_END,
+};
+static unsigned d78_case, d78_reads, d78_logs;
+static bool d78_claimed, d78_mapped;
+static u32 d78_brx;
 static bool d75_saw_split;
 static bool d75_mpdu_claimed, d75_mpdu_mapped;
 static u32 d75_timg[64], d75_access_words[]={3, 0x11, 0x11}, d75_mpdu;
@@ -841,10 +848,19 @@ static bool request_mem_region(resource_size_t start, resource_size_t size, cons
 {
     if (d75_case && start==0x2010430c) {
         assert(size==4 && !d75_mpdu_claimed && !d75_mpdu_mapped);
+        if (d78_case==D78_MPDU_CLAIM)
+            return false;
         d75_mpdu_claimed=true;
         return true;
     }
 
+    if (d78_case && start==0x20104314) {
+        assert(size==4 && !d78_claimed && !d78_mapped);
+        if (d78_case==D78_BRX_CLAIM)
+            return false;
+        d78_claimed=true;
+        return true;
+    }
     assert(mac_case && dma_allocs==1 && !dma_frees);
     if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
         assert(iso_claims<ARRAY_SIZE(iso_addrs) && iso_claims==iso_maps &&
@@ -917,8 +933,17 @@ static void *ioremap(resource_size_t start, resource_size_t size)
 {
     if (d75_case && start==0x2010430c) {
         assert(size==4 && d75_mpdu_claimed && !d75_mpdu_mapped);
+        if (d78_case==D78_MPDU_MAP)
+            return NULL;
         d75_mpdu_mapped=true;
         return &d75_mpdu;
+    }
+    if (d78_case && start==0x20104314) {
+        assert(size==4 && d78_claimed && !d78_mapped);
+        if (d78_case==D78_BRX_MAP)
+            return NULL;
+        d78_mapped=true;
+        return &d78_brx;
     }
     if (iso_case && reload_maps==ARRAY_SIZE(reload_addrs)) {
         assert(iso_claims==iso_maps+1 && start==iso_addrs[iso_maps] &&
@@ -969,6 +994,11 @@ static void iounmap(void *addr)
         d75_mpdu_mapped=false;
         return;
     }
+    if (addr==&d78_brx) {
+        assert(d78_claimed && d78_mapped);
+        d78_mapped=false;
+        return;
+    }
     if (iso_maps && addr==&iso_regs[iso_maps-1]) {
         --iso_maps;
         return;
@@ -998,6 +1028,11 @@ static void release_mem_region(resource_size_t start, resource_size_t size)
     if (d75_case && start==0x2010430c) {
         assert(size==4 && d75_mpdu_claimed && !d75_mpdu_mapped);
         d75_mpdu_claimed=false;
+        return;
+    }
+    if (d78_case && start==0x20104314) {
+        assert(size==4 && d78_claimed && !d78_mapped);
+        d78_claimed=false;
         return;
     }
     if (iso_claims && start==iso_addrs[iso_claims-1]) {
@@ -1114,7 +1149,7 @@ struct s31_prepared_bench {
     unsigned mac_clock_attempted, mac_clock_verified;
     struct s31_prepared_journal journal;
     bool mac_rx_wifipwr_on;
-    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75;
+    bool worker_mac_on_rx_d74, worker_mac_on_rx_d75, worker_mac_on_rx_d78;
     bool worker_mac_on_rx_d73, mac_rx_d73_coex_on, d73_uncertain;
     u32 d72_check_gate;
     struct s31_rx_pbus_journal rx_pbus;
@@ -1232,6 +1267,39 @@ static const u32 pbus_store_words[]={
 
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (!strncmp(fmt,"S31_D78_BRX ",12)) {
+        char row[512];
+        va_list args;
+        const char *reasons[]={
+            [D78_OK]="ok", [D78_MPDU_CLAIM]="claim", [D78_MPDU_MAP]="map",
+            [D78_BRX_CLAIM]="claim", [D78_BRX_MAP]="map",
+            [D78_MPDU_CUTOFF]="between-loads", [D78_BRX_CUTOFF]="post-guard",
+            [D78_MPDU_ONES]="all-ones", [D78_BRX_ONES]="all-ones",
+            [D78_PREPIN]="not-reached",
+        };
+
+        assert(d78_case && !d78_logs++);
+        va_start(args,fmt);
+        assert(vsnprintf(row,sizeof(row),fmt,args)<(int)sizeof(row));
+        va_end(args);
+        assert(strstr(row,d78_case==D78_OK ? " valid=1 " : " valid=0 "));
+        char expected[48];
+        snprintf(expected,sizeof(expected)," reason=%s\n",reasons[d78_case]);
+        assert(strstr(row,expected));
+        return;
+    }
+    if (d78_case==D78_PREPIN && strstr(fmt,"S31_MAC_RX_WINDOW outcome=skipped")==fmt) {
+        assert(!window_summary++);
+        return;
+    }
+    if (d78_case==D78_PREPIN &&
+        (strstr(fmt,"S31_MAC_RX_FORMAT outcome=")==fmt ||
+         strstr(fmt,"S31_MAC_RX_RELOAD outcome=")==fmt ||
+         strstr(fmt,"S31_MAC_RX_ENABLE outcome=")==fmt ||
+         strstr(fmt,"S31_MAC_TX_ISOLATION outcome=")==fmt ||
+         strstr(fmt,"S31_MAC_RX_STATE outcome=")==fmt ||
+         strstr(fmt,"S31_MAC_ON_BASE outcome=")==fmt))
+        return;
     if (d75_case && (!strncmp(fmt, "S31_MAC_RX_WINDOW_STORE ", 24) ||
                      !strncmp(fmt, "S31_MAC_RX_WINDOW outcome=", 26))) {
         if (strstr(fmt, "outcome=")) {
@@ -2539,6 +2607,8 @@ static bool joint_active(void)
 
 static u32 readl(void *addr)
 {
+    if (d78_case==D78_PREPIN && d78_mapped && addr==sys+0x14/4)
+        return U32_MAX;
     if (d75_case && window_active()) {
         ++now_us;
         if (addr==sys+0x18/4 && d75_case==D75_SPLIT_SET && d75_bb_stores==1) {
@@ -2550,7 +2620,17 @@ static u32 readl(void *addr)
             return ((240 + d75_timg_reads++) << 7) | 1;
         if (addr==&d75_mpdu) {
             assert(sys[0x18/4]==2 && mac_regs[0]==0x8005b000 && !d75_mpdu_reads++);
-            return d75_mpdu;
+            assert(d75_mpdu_mapped && (!d78_case || d78_mapped) && !d78_reads);
+            if (d78_case==D78_MPDU_CUTOFF)
+                now_us+=125000;
+            return d78_case==D78_MPDU_ONES ? U32_MAX : d75_mpdu;
+        }
+        if (addr==&d78_brx) {
+            assert(d78_mapped && d75_mpdu_reads==1 && !d78_reads++);
+            assert(sys[0x18/4]==2 && mac_regs[0]==0x8005b000);
+            if (d78_case==D78_BRX_CUTOFF)
+                now_us+=125000;
+            return d78_case==D78_BRX_ONES ? U32_MAX : 8;
         }
         for (unsigned i=0;i<ARRAY_SIZE(d75_timg);i++)
             if (addr==d75_timg+i)
@@ -4719,6 +4799,8 @@ static void reset(void)
     survey_regs[2]=sniffer_words[0];
     release_logs=release_stores=release_verified=0;
     d75_case=d75_bb_stores=d75_lp_stores=d75_timg_reads=d75_mpdu_reads=0;
+    d78_case=d78_reads=d78_logs=0;
+    d78_claimed=d78_mapped=p.worker_mac_on_rx_d78=false;
     d75_saw_split=false;
     d75_mpdu_claimed=d75_mpdu_mapped=false;
     p.worker_mac_on_rx_d71=p.worker_mac_on_rx_d72=p.worker_mac_on_rx_d73=false;
@@ -4840,7 +4922,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[80]; };
+struct device_node { const char *flags[81]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5214,9 +5296,17 @@ static void test_bias_profiles(void)
         np.flags[i]=saved;
     }
     assert(!p.worker_mac_on_rx_d75);
+    np.flags[80]=S31_RUNTIME_MAC_ON_RX_D78_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[80]=NULL;
     np.flags[79]=S31_RUNTIME_MAC_ON_RX_D75_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
     assert(!claims.of_node && p.worker_mac_on_rx_d75 && p.worker_mac_on_rx_d74);
+    assert(!p.worker_mac_on_rx_d78);
+    np.flags[80]=S31_RUNTIME_MAC_ON_RX_D78_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_on_rx_d78);
+    np.flags[80]=NULL;
     for (unsigned i=0;i<79;i++) {
         const char *saved=np.flags[i];
 
@@ -5738,7 +5828,7 @@ int main(int argc, char **argv)
     const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
     for(unsigned release=d75_only ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END-1 :
+    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END-2 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         unsigned d75_scenario=release==6 && scenario>=legacy_cases ? scenario-legacy_cases+1 : 0;
@@ -6185,7 +6275,9 @@ int main(int argc, char **argv)
                     measure_wake=BIT(31)|BIT(29)|(0x71u<<14)|0x2a;
             }
             if (d75_scenario) {
-                d75_case=d75_scenario;
+                d78_case=d75_scenario>=D75_END ? d75_scenario-D75_END+1 : 0;
+                d75_case=d78_case ? D75_OK : d75_scenario;
+                p.worker_mac_on_rx_d78=!!d78_case;
                 assert(window_case==REL_OK && iso_case==ISO_OK);
                 sniffer_case=0;
                 p.worker_mac_on_rx_sniffer=false;
@@ -6208,6 +6300,15 @@ int main(int argc, char **argv)
                 d75_timg[0x80/4]=0xffffff98;
             }
             long rc=call(S31_PHY_WORKER_BIAS_VENDOR,NULL);
+            if (d78_case==D78_PREPIN) {
+                assert(rc==-EIO && window_summary==1 && d78_logs==1);
+                assert(!d75_mpdu_claimed && !d75_mpdu_mapped && !d78_claimed && !d78_mapped);
+                assert(!d75_mpdu_reads && !d78_reads && !p.mac_clock_attempted);
+                puts("D78_PAIRED_OBSERVER_MODEL_PASS");
+                if (d75_only)
+                    return 0;
+                continue;
+            }
             if (d75_scenario) {
                 bool inverse=d75_case==D75_OK || d75_case==D75_DROP_SET || d75_case==D75_DROP_ENABLE;
                 unsigned mac_stores_expected=d75_case==D75_OK || d75_case==D75_DROP_DISABLE ||
@@ -6216,24 +6317,29 @@ int main(int argc, char **argv)
                     d75_case==D75_DROP_RESTORE ? 2 : 1;
 
                 assert(d75_timg_reads==5 && window_summary==1 && !dma_frees);
-                assert(d75_mpdu_claimed && !d75_mpdu_mapped && p.mac_clock_attempted==2);
+                bool mpdu_unavailable=d78_case==D78_MPDU_CLAIM || d78_case==D78_MPDU_MAP;
+                bool brx_unavailable=d78_case==D78_BRX_CLAIM || d78_case==D78_BRX_MAP;
+
+                assert(d75_mpdu_claimed==!mpdu_unavailable && !d75_mpdu_mapped &&
+                       p.mac_clock_attempted==2);
+                assert(d78_claimed==(d78_case && !brx_unavailable) && !d78_mapped);
+                assert(d78_logs==!!d78_case);
+                assert(d78_reads==(d78_case && !mpdu_unavailable && !brx_unavailable &&
+                                  d78_case!=D78_MPDU_CUTOFF));
                 assert(d75_bb_stores==bb_stores_expected && window_stores==mac_stores_expected);
                 assert(d75_lp_stores==(inverse ? 6u : 3u));
                 assert(release_verified==(inverse ? 2u : 1u));
                 assert(sys[0x18/4]==(inverse ? 0u : 2u));
-                assert(d75_mpdu_reads==(d75_case==D75_OK || d75_case==D75_DROP_DISABLE ||
-                                        d75_case==D75_DROP_RESTORE));
+                assert(d75_mpdu_reads==(!mpdu_unavailable && !brx_unavailable &&
+                       (d75_case==D75_OK || d75_case==D75_DROP_DISABLE || d75_case==D75_DROP_RESTORE)));
                 assert(rc==(d75_case==D75_OK ? S31_PHY_WORKER_MASTER_TERMINAL : -EIO));
                 assert(s31_icg_bench_fault && r.session.lease.phase==S31_CAL_QUARANTINED);
                 unsigned stopped=writes;
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO && writes==stopped);
                 fprintf(stderr,"D75 nested case=%u rc=%ld BB=%u MAC=%u LP=%u MPDU=%u\n",
                         d75_case,rc,d75_bb_stores,window_stores,d75_lp_stores,d75_mpdu_reads);
-                if (d75_case==D75_END-1) {
+                if (d75_case==D75_END-1)
                     puts("D75_NESTED_GUARD_MODEL_PASS");
-                    if (d75_only)
-                        return 0;
-                }
                 continue;
             }
             if (frequency) {
