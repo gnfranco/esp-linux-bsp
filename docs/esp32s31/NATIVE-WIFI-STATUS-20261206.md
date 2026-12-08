@@ -2,6 +2,20 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D87-A reference startup trace safety NO-GO — 2026-12-08 UTC
+
+Two directed Codex audits rc=0. Candidate witness
+2f827844–2f827848 identifies known bit28 store CPU0 before
+first promiscuous enable; cannot observe bus value/inverse.
+Pinned D82 setup lacks proven bounded SDK returns; software
+timer and ISR may be delayed by interrupt masking. Existing
+watchdogs do not own TRACE OFF. Nonloop containment and
+external reset are not a firm local deadline. TRM 1.8.4
+OFF/Debug Module trigger and pinned ETM sources do not
+establish an independent timer stop. No D87 board access.
+[Report](../../experiments/s31-native-radio/wifi-trace-reference-deadline-d87a.md).
+D86-D range witness stands; no native beacon or upstream PR.
+
 ## Update: D86-D range-start witness supported / strict whole stream FAIL — 2026-12-08 UTC
 
 Same D86-C probe/linked PCs, range comparator iaddr
