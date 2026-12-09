@@ -2,6 +2,30 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D90-A/B integrated lifecycle and DMA capacity differential — 2026-12-09 UTC
+
+Codex D90-A rc=0, pinned receiving D82 ELF and matched ECO0 ROM;
+independent exact callsite review. Cold bootstrap already calls
+phy_reg_init (including BB_CFG OR800, then bit28 and bit1 pulse)
+before AGC OR3800 and calibrated gain; repeats init after gain.
+Native late bit1-only edge differs. Early BB/MAC gate/reset
+NO-GO: prior BB state, reset-domain/inverse and transient TX
+isolation unresolved. [D90-A report](../../experiments/s31-native-radio/wifi-rx-integrated-lifecycle-d90a.md).
+
+D90-B focused Codex timeout 124, findings independently verified.
+D82 receiving UART reports static RX buffer size 1700; ELF
+CSI-off configuration, pp_attach default and final allocator
+postpass establish source-derived 1700 size/length, 1704 allocation;
+native advertises 2216 (intermediate CSI-on allocation).
+mac_rxbuf_init publishes base directly; remaining indirect paths
+not fully closed. No direct physical descriptor readback or
+causality proof. Prioritize default-off capacity-only implementation
+gate: preserve 2216 backing stride, pointers, all RF/MMIO/ownership/
+rollback, verify exact guard and parser propagation before physical GO.
+[D90-B report](../../experiments/s31-native-radio/wifi-rx-dma-capacity-d90b.md).
+Kernel 14e3401056b7b unchanged, no new bench/flash, D88 last
+qualification, no native beacon, no upstream PR.
+
 ## Update: D89-A MAC DMA access source gate NO-GO — 2026-12-08 UTC
 
 Source-only audit, timeout 124; independent verification of
