@@ -2,6 +2,16 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D91-A source differential complete — 2026-12-09 UTC
+
+D91-A read-only audit rc=0. Reference reload CTRL bit27, RX format
+and additional MAC startup policy/table programming differ. Physical
+receiving-state readback missing; no causal claim or write GO.
+Next D91-B: prepare bounded reference-only MAC vector with existing
+passive frame and power/clock guards, compare to D90-C evidence.
+No bench access; retain OpenSBI baseline, separate reset homologation.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-startup-d91a.md).
+
 ## Update: D90-C DMA capacity-only geometry diagnostic PASS, RX unvalidated — 2026-12-09 UTC
 
 Linux `bafee86b626ce5b9d086d8270e1dcddd495d25ee`.
