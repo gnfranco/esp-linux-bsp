@@ -215,6 +215,7 @@ static int regmap_read(void *map, unsigned offset, u32 *word)
 }
 struct s31_prepared_journal { u32 expected[1]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
+    u32 rx_dma_capacity;
     struct s31_icg_bench *b;
     struct runtime *runtime;
     void *sys, *lp, *dev;
@@ -345,9 +346,10 @@ static bool s31_worker_mac_reload_pair(const struct s31_rc_trial *rc, void *reg,
         lp_clock = 6;
     return valid;
 }
-static bool s31_worker_mac_reload_desc(const u8 *cpu, dma_addr_t dma, struct s31_rc_trial *rc)
+static bool s31_worker_mac_reload_desc(const u8 *cpu, dma_addr_t dma, struct s31_rc_trial *rc,
+                                       bool check_live)
 {
-    (void)dma; (void)rc;
+    (void)dma; (void)rc; (void)check_live;
     if (hold_start)
         first_dma_check_after_hold = true;
     return *cpu == 0;
@@ -360,8 +362,9 @@ static void s31_worker_mac_rx_window_sample(struct s31_mac_rx_window_sample *s, 
 {
     s->desc[0] = *cpu;
 }
-static bool s31_worker_mac_rx_window_geometry(const struct s31_mac_rx_window *w)
+static bool s31_worker_mac_rx_window_geometry(const struct s31_mac_rx_window *w, u32 capacity)
 {
+    assert(capacity == 2216);
     return w->after[0].desc[0] == w->after[1].desc[0];
 }
 static unsigned s31_worker_mac_rx_window_report(struct s31_rc_trial *rc,
@@ -442,6 +445,7 @@ int main(void)
         struct runtime r = {.session.lease.live.generation = 1};
         struct s31_icg_bench b = {.pmu = pmu, .ana = case_id == 7 ? NULL : ana, .rx_agc = agc};
         struct s31_prepared_bench p = {
+            .rx_dma_capacity = 2216,
             .b = &b, .runtime = &r, .sys = sys, .lp = lp,
             .worker_mac_on_rx_phy_snapshot = case_id != 0 && case_id != COEX_NO_SNAPSHOT,
             .worker_mac_on_rx_sniffer = case_id != COEX_NO_SNIFFER,

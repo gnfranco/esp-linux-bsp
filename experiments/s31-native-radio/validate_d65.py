@@ -4,8 +4,9 @@
 import re
 import struct
 
-def validate(log, base, *, release=False, sniffer=False):
+def validate(log, base, *, release=False, sniffer=False, capacity_1700=False):
     profile = "D67" if sniffer else "D66" if release else "D65"
+    capacity = 1700 if capacity_1700 else 2216
     release = release or sniffer
     def require(ok, message):
         if not ok:
@@ -30,10 +31,10 @@ def validate(log, base, *, release=False, sniffer=False):
     for i,m in enumerate(desc):
         old=bytes.fromhex(m.group(2)); new=bytes.fromhex(m.group(3))
         require(m.group(3)==m.group(4), "post snapshot descriptor mismatch")
-        expected=(0x80000000 | (2216<<14) | 2216, base+48+i*2216, base+(i+1)*12 if i<3 else 0)
+        expected=(0x80000000 | (capacity<<14) | capacity, base+48+i*2216, base+(i+1)*12 if i<3 else 0)
         require(struct.unpack("<III",old)==expected, "initial fixed descriptor")
         control,buffer,nxt=struct.unpack("<III",new)
-        require(buffer==expected[1] and nxt==expected[2] and control&0x3fff==2216 and (control>>14)&0x3fff<=2216, "post descriptor geometry")
+        require(buffer==expected[1] and nxt==expected[2] and control&0x3fff==capacity and (control>>14)&0x3fff<=capacity, "post descriptor geometry")
         changed_ctrl += old[:4]!=new[:4]
         before=b"".join(bytes.fromhex(r.group(3)) for r in data[4*i:4*i+4])
         after=b"".join(bytes.fromhex(r.group(4)) for r in data[4*i:4*i+4])

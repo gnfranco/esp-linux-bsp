@@ -1123,6 +1123,7 @@ struct work_struct {int unused;};
 """ + freq_ana_enum + r"""
 struct s31_prepared_journal { u32 expected[2]; int (*check)(struct s31_prepared_journal *); };
 struct s31_prepared_bench {
+    u32 rx_dma_capacity;
     struct s31_runtime *runtime;
     struct s31_prepared_session session;
     bool runtime_enabled,worker_bias_read,worker_bias_test,worker_bias_bit1,worker_bias_ctrl;
@@ -4778,6 +4779,7 @@ static void reset(void)
     p.worker_rx_active=p.worker_rx_clock_on=false;
     rx_case=rx_stores=rx_logs=0;
     active_case=active_stores=active_logs=0;
+    p.rx_dma_capacity=S31_RX_DMA_BUF_SIZE;
     p.worker_rx_analog=p.worker_rx_noise=p.worker_rx_dma=p.worker_mac_rx=false;
     p.worker_mac_policy=p.worker_mac_tx=p.worker_mac_response=false;
     p.worker_mac_clock=p.worker_mac_rx_survey=false;
@@ -4922,7 +4924,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[81]; };
+struct device_node { const char *flags[82]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5305,7 +5307,23 @@ static void test_bias_profiles(void)
     assert(!p.worker_mac_on_rx_d78);
     np.flags[80]=S31_RUNTIME_MAC_ON_RX_D78_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_mac_on_rx_d78);
+    assert(p.worker_mac_on_rx_d78 && p.rx_dma_capacity==S31_RX_DMA_BUF_SIZE);
+    np.flags[81]=S31_RUNTIME_RX_DMA_CAPACITY_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.rx_dma_capacity==S31_RX_DMA_CAPACITY_1700);
+    for (unsigned i=0;i<81;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[81]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.rx_dma_capacity==S31_RX_DMA_BUF_SIZE);
+    puts("D90C_PROFILE_MODEL_PASS");
     np.flags[80]=NULL;
     for (unsigned i=0;i<79;i++) {
         const char *saved=np.flags[i];
@@ -5828,7 +5846,7 @@ int main(int argc, char **argv)
     const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
     for(unsigned release=d75_only ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END-2 :
+    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END-1 :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         unsigned d75_scenario=release==6 && scenario>=legacy_cases ? scenario-legacy_cases+1 : 0;
@@ -6276,6 +6294,10 @@ int main(int argc, char **argv)
             }
             if (d75_scenario) {
                 d78_case=d75_scenario>=D75_END ? d75_scenario-D75_END+1 : 0;
+                if (d78_case==D78_END) {
+                    d78_case=D78_OK;
+                    p.rx_dma_capacity=S31_RX_DMA_CAPACITY_1700;
+                }
                 d75_case=d78_case ? D75_OK : d75_scenario;
                 p.worker_mac_on_rx_d78=!!d78_case;
                 assert(window_case==REL_OK && iso_case==ISO_OK);
@@ -6338,6 +6360,18 @@ int main(int argc, char **argv)
                 assert(call(S31_PHY_WORKER_BIAS_VENDOR,NULL)==-EIO && writes==stopped);
                 fprintf(stderr,"D75 nested case=%u rc=%ld BB=%u MAC=%u LP=%u MPDU=%u\n",
                         d75_case,rc,d75_bb_stores,window_stores,d75_lp_stores,d75_mpdu_reads);
+                if (p.rx_dma_capacity==S31_RX_DMA_CAPACITY_1700) {
+                    u8 expected[S31_RX_DMA_DESC_BYTES];
+
+                    assert(s31_rx_dma_build(expected,mac_dma_handle(),
+                                            mac_dma_handle()+S31_RX_DMA_DESC_BYTES));
+                    for (unsigned i=0;i<S31_RX_DMA_COUNT;i++)
+                        s31_rx_dma_put_word(expected+i*S31_RX_DMA_DESC_SIZE,0x81a906a4);
+                    assert(!memcmp(dma_block,expected,sizeof(expected)));
+                    for (unsigned i=sizeof(expected);i<sizeof(dma_block);i++)
+                        assert(!dma_block[i]);
+                    puts("D90C_NESTED_WINDOW_MODEL_PASS");
+                }
                 if (d75_case==D75_END-1)
                     puts("D75_NESTED_GUARD_MODEL_PASS");
                 continue;

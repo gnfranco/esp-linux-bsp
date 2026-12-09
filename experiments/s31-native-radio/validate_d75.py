@@ -55,10 +55,10 @@ def pair_words(row):
     require(row[6] == row[7], "unstable route pair")
     return struct.unpack("<9I", bytes.fromhex(row[6]))
 
-def validate(log, base):
+def validate(log, base, *, capacity_1700=False):
     log = "\n".join(line for line in log.splitlines() if not MMC_LATENCY.fullmatch(line))
     require("S31_D74_" not in log and "S31_MAC_RX_COEX" not in log, "mixed profile")
-    summary = validate_d67(log, base, sniffer=True)
+    summary = validate_d67(log, base, sniffer=True, capacity_1700=capacity_1700)
     require(log.count("S31_D75_") == 7, "unexpected or missing D75 records")
     edges = get(log, EDGE_TAG, EDGE, 3)
     ei, enable = one(log, ENABLE_TAG, ENABLE)

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+/* Apply on top of the complete D78 profile with D88 kernel sampling. */
+&{/wifi-irq} {
+	esp,phy-rx-dma-capacity-1700;
+};

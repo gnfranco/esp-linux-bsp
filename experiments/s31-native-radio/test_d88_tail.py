@@ -17,9 +17,6 @@ def section(first, last):
     return source[start:source.index(last, start)]
 
 
-geometry = (root / "esp32s31-wifi-rx-dma.h").read_text()
-defines = "\n".join(line for line in geometry.splitlines()
-                    if line.startswith("#define S31_RX_DMA_"))
 model = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -30,16 +27,102 @@ model = r"""
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef uint64_t u64;
+
+#include "esp32s31-wifi-rx-dma.h"
 
 #define dma_rmb() (++barriers)
 #define READ_ONCE(value) (*(const volatile u8 *)&(value))
 #define dev_info(dev, ...) do { (void)(dev); printf(__VA_ARGS__); } while (0)
 
 static unsigned int barriers;
-struct device_stub { void *dev; };
+struct device_stub { void *dev; u32 rx_dma_capacity; };
 struct s31_rc_trial { struct device_stub *p; };
+static bool live;
+static bool s31_worker_mac_on_rx_live(struct s31_rc_trial *rc)
+{
+    assert(rc);
+    return live;
+}
 """
 main = r"""
+static void test_capacity(void)
+{
+    const u32 desc = 0x2f030000;
+    const u32 buffers = desc + 48;
+    u8 dma[S31_RX_DMA_BYTES] = {};
+    u8 expected[S31_RX_DMA_DESC_BYTES];
+    struct s31_mac_rx_window w = {};
+    struct device_stub device = {.rx_dma_capacity = 1700};
+    struct s31_rc_trial rc = {.p = &device};
+
+    assert(sizeof(dma) == 48 + 4 * 2216);
+    assert(s31_rx_dma_build(expected, desc, buffers));
+    for (unsigned int i = 0; i < 4; i++) {
+        const unsigned int offset = i * 12;
+
+        assert(!memcmp(expected + offset, "\xa8\x08\x2a\x82", 4));
+        s31_rx_dma_put_word(expected + offset, 0x81a906a4);
+        s31_rx_dma_put_word(expected + offset + 4, buffers + i * 2216);
+        s31_rx_dma_put_word(expected + offset + 8, i < 3 ? desc + (i + 1) * 12 : 0);
+    }
+    assert(s31_rx_dma_build_capacity(dma, desc, buffers, 1700));
+    assert(!memcmp(dma, expected, sizeof(expected)));
+    for (unsigned int i = sizeof(expected); i < sizeof(dma); i++)
+        assert(dma[i] == 0);
+
+    const u32 invalid[] = {0, 1699, 1701, 2212, 2217, 0xffffffff};
+
+    for (unsigned int i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        assert(!s31_rx_dma_build_capacity(dma, desc, buffers, invalid[i]));
+        assert(!memcmp(dma, expected, sizeof(expected)));
+    }
+    assert(!s31_rx_dma_build_capacity(dma, desc, desc, 1700));
+    assert(!s31_rx_dma_build_capacity(dma, desc, buffers + 1, 1700));
+    assert(!s31_rx_dma_build_capacity(dma, desc, S31_RX_DMA_POOL_END - 4 * 1700, 1700));
+    assert(!memcmp(dma, expected, sizeof(expected)));
+
+    assert(s31_worker_mac_reload_desc(dma, desc, &rc, false));
+    assert(!s31_worker_mac_reload_desc(dma, desc, &rc, true));
+    live = true;
+    assert(s31_worker_mac_reload_desc(dma, desc, &rc, true));
+    device.rx_dma_capacity = 2216;
+    assert(!s31_worker_mac_reload_desc(dma, desc, &rc, false));
+    assert(!s31_worker_mac_reload_desc(dma, desc, &rc, true));
+    device.rx_dma_capacity = 1700;
+    dma[12 + 4] ^= 1;
+    assert(!s31_worker_mac_reload_desc(dma, desc, &rc, true));
+    dma[12 + 4] ^= 1;
+
+    memcpy(w.before.desc, dma, sizeof(expected));
+    w.after[0] = w.after[1] = w.before;
+    assert(s31_worker_mac_rx_window_geometry(&w, 1700));
+    assert(!s31_worker_mac_rx_window_geometry(&w, 2216));
+    s31_rx_dma_put_word(w.after[0].desc, (1700U << 14) | 1700);
+    w.after[1] = w.after[0];
+    assert(s31_worker_mac_rx_window_geometry(&w, 1700));
+    s31_rx_dma_put_word(w.after[0].desc, (1701U << 14) | 1700);
+    w.after[1] = w.after[0];
+    assert(!s31_worker_mac_rx_window_geometry(&w, 1700));
+
+    const unsigned int offsets[] = {0, 4, 8, 12 + 4, 3 * 12 + 8};
+
+    for (unsigned int i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+        w.after[0] = w.before;
+        w.after[0].desc[offsets[i]] ^= 1;
+        w.after[1] = w.after[0];
+        assert(!s31_worker_mac_rx_window_geometry(&w, 1700));
+    }
+
+    assert(s31_rx_dma_build(w.before.desc, desc, buffers));
+    w.after[0] = w.after[1] = w.before;
+    assert(!s31_worker_mac_rx_window_geometry(&w, 1700));
+    assert(s31_worker_mac_rx_window_geometry(&w, 2216));
+    s31_rx_dma_put_word(w.after[0].desc, (2217U << 14) | 2216);
+    w.after[1] = w.after[0];
+    assert(!s31_worker_mac_rx_window_geometry(&w, 2216));
+}
+
 int main(void)
 {
     u8 dma[S31_RX_DMA_BYTES] = {};
@@ -47,14 +130,17 @@ int main(void)
     struct device_stub device = {};
     struct s31_rc_trial rc = {.p = &device};
 
-    memset(dma, 0x80, S31_RX_DMA_DESC_BYTES);
+    test_capacity();
+    barriers = 0;
+    assert(s31_rx_dma_build(dma, S31_RX_DMA_POOL_START,
+                            S31_RX_DMA_POOL_START + S31_RX_DMA_DESC_BYTES));
     for (unsigned int i = 0; i < S31_RX_DMA_COUNT; i++) {
         u8 *buf = dma + S31_RX_DMA_DESC_BYTES + i * S31_RX_DMA_BUF_SIZE;
 
         memset(buf, 0xff, S31_MAC_RX_WINDOW_BYTES);
     }
     s31_worker_mac_rx_window_sample(&w.before, dma);
-    assert(w.before.desc[0] == 0x80);
+    assert(w.before.desc[0] == 0xa8);
     for (unsigned int i = 0; i < S31_RX_DMA_COUNT; i++) {
         u8 *buf = dma + S31_RX_DMA_DESC_BYTES + i * S31_RX_DMA_BUF_SIZE;
 
@@ -84,12 +170,12 @@ int main(void)
     s31_worker_mac_rx_window_sample(&w.after[1], dma);
 
     assert(barriers == 4 + S31_RX_DMA_COUNT * (size - prefix));
-    assert(s31_worker_mac_rx_window_geometry(&w));
+    assert(s31_worker_mac_rx_window_geometry(&w, S31_RX_DMA_BUF_SIZE));
     w.after[1].data[0][127] ^= 1;
-    assert(!s31_worker_mac_rx_window_geometry(&w));
+    assert(!s31_worker_mac_rx_window_geometry(&w, S31_RX_DMA_BUF_SIZE));
     w.after[1].data[0][127] ^= 1;
     w.after[1].desc[0] ^= 1;
-    assert(!s31_worker_mac_rx_window_geometry(&w));
+    assert(!s31_worker_mac_rx_window_geometry(&w, S31_RX_DMA_BUF_SIZE));
     w.after[1].desc[0] ^= 1;
     s31_worker_mac_rx_window_report_tail(&rc, &w);
 }
@@ -98,9 +184,11 @@ int main(void)
 with tempfile.TemporaryDirectory(prefix="s31-d88-") as tmp:
     path = Path(tmp)
     (path / "test.c").write_text(
-        model + defines + "\n"
+        model
         + section("#define S31_MAC_RX_WINDOW_BYTES", "enum s31_rx_phy_phase")
         + "struct s31_mac_rx_window { struct s31_mac_rx_window_sample before, after[2]; };\n"
+        + section("static bool s31_worker_mac_reload_desc(",
+                  "static int s31_worker_mac_reload_trial(")
         + section("static void s31_worker_mac_rx_window_sample(",
                   "static unsigned int s31_worker_mac_rx_window_report(")
         + section("static void s31_worker_mac_rx_window_report_tail(",
@@ -109,7 +197,7 @@ with tempfile.TemporaryDirectory(prefix="s31-d88-") as tmp:
     )
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     "-O2", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    "-no-pie", str(path / "test.c"), "-o", str(path / "test")], check=True)
+                    "-no-pie", "-I", str(root), str(path / "test.c"), "-o", str(path / "test")], check=True)
     records = subprocess.check_output([str(path / "test")], text=True).splitlines()
 
 prefix_row = "S31_MAC_RX_WINDOW_BYTES index=3 offset=96 before=" + "0" * 64 + " after=" + "0" * 64

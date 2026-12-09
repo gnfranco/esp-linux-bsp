@@ -2,6 +2,24 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D90-C DMA capacity-only geometry diagnostic PASS, RX unvalidated — 2026-12-09 UTC
+
+Linux `bafee86b626ce5b9d086d8270e1dcddd495d25ee`.
+Default-off D90-C advertises 1700 size/length (0x81a906a4),
+preserving 2216 stride, all four backing buffers and RF/MMIO
+path. QA 128/128 prior markers plus four D90-C markers;
+optimized/sanitized, focused tests and incremental XIP PASS.
+Independent publication audit rc=0; nested callback gaps remain.
+Physical four descriptors/prefixes/tails unchanged, NEXT/LAST/EVENT,
+MPDU, BRX zero; 200000 us hold, 426426 us elapsed. 2984 external
+beacons, zero monitor drops, original 16 MiB and runtime restored,
+UART free, final/launch 0. Evidence 25/25 hashes verified on W510.
+Capacity-only insufficient; no native beacon. Do not replay.
+Next D91: source differential for omitted MAC RX startup/filter
+and reload setup, in parallel with early BB lifecycle prerequisites.
+No speculative writes, no upstream PR.
+[Report](../../experiments/s31-native-radio/wifi-rx-dma-capacity-d90c.md).
+
 ## Update: D90-A/B integrated lifecycle and DMA capacity differential — 2026-12-09 UTC
 
 Codex D90-A rc=0, pinned receiving D82 ELF and matched ECO0 ROM;
