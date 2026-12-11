@@ -2,6 +2,17 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D92 physical format-low experiment PASS, RX still absent
+
+D92 exact set/restore on 20104098 (00280100/00280101/00280100)
+verified in silicon; 1632 external beacons, no descriptor/buffer
+writeback and BRX low10 zero. Model optimized and ASan/UBSan 136
+markers, no prior missing; build PASS. Full original flash/runtime
+restored. Isolated format low byte alone insufficient.
+D93: isolate CTRL bit27 hardware beacon reload at final RX edge,
+clear with disable; exact expected words and guards, no TX/policy.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-format-d92.md).
+
 ## Update: D91-B physical receiving reference PASS — 2026-12-10 BRT
 
 Third run after USB hub power supply replacement passed, 3 valid

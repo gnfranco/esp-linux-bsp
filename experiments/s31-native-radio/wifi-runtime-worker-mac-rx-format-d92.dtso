@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+/* Apply only on the complete D90-C capacity-1700 profile. */
+&{/wifi-irq} {
+	esp,phy-mac-rx-format-low-d92;
+};

@@ -647,6 +647,7 @@ enum {
     D78_MPDU_CUTOFF, D78_BRX_CUTOFF, D78_MPDU_ONES, D78_BRX_ONES, D78_PREPIN, D78_END,
 };
 static unsigned d78_case, d78_reads, d78_logs;
+static unsigned d92_stores;
 static bool d78_claimed, d78_mapped;
 static u32 d78_brx;
 static bool d75_saw_split;
@@ -1139,7 +1140,7 @@ struct s31_prepared_bench {
     bool worker_mac_rx, worker_mac_policy, worker_mac_tx, worker_mac_response, worker_mac_clock;
     bool worker_mac_rx_survey, worker_mac_on_base, worker_mac_on_rx_analog, worker_mac_on_rx_state;
     bool worker_mac_on_rx_reload, worker_mac_on_rx_format, worker_mac_on_rx_enable;
-    bool worker_mac_on_rx_window;
+    bool worker_mac_on_rx_window, worker_mac_rx_format_d92;
     bool worker_mac_on_rx_release;
     bool worker_mac_on_rx_sniffer;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
@@ -1740,8 +1741,11 @@ static void mock_dev_info(const char *fmt, ...)
             return;
         }
         va_start(args,fmt);
-        assert(!strcmp(va_arg(args,const char *),window_success() ? "observed" : "failed"));
-        (void)va_arg(args,const char *);
+        const char *outcome=va_arg(args,const char *);
+        const char *stage=va_arg(args,const char *);
+        if (strcmp(outcome,window_success() ? "observed" : "failed"))
+            fprintf(stderr,"window=%u d75=%u d78=%u d92=%u outcome=%s stage=%s stores=%u format=%08x\n",window_case,d75_case,d78_case,p.worker_mac_rx_format_d92,outcome,stage,d92_stores,reload_regs[1]);
+        assert(!strcmp(outcome,window_success() ? "observed" : "failed"));
         assert(!strcmp(va_arg(args,const char *),window_raw_candidate() ? "raw-candidate" :
                        window_success() ? "no-frame-evidence" : "unverified"));
         unsigned changed_ctrl=va_arg(args,unsigned);
@@ -2654,7 +2658,7 @@ static u32 readl(void *addr)
         if (addr==reload_regs)
             return reload_regs[0];
         if (addr==reload_regs+1)
-            return window_hold && window_case==WIN_FORMAT ? 0x00280101 : 0x00280100;
+            return window_hold && window_case==WIN_FORMAT ? 0x00280101 : reload_regs[1];
         if (addr==mac_regs+2 && window_stores==2 && window_case==WIN_UNSTABLE_CURSOR)
             return mac_regs[2] ^ (++window_reads%2);
     }
@@ -3304,6 +3308,17 @@ static void writel(u32 value,void *addr)
                 iso_regs[0]^=1;
             return;
         }
+    }
+    if (window_active() && addr==reload_regs+1) {
+        unsigned edge=++d92_stores;
+
+        assert(p.worker_mac_rx_format_d92 && edge<=2);
+        assert(mac_regs[0]==MAC_DISABLED_CTRL && fe[0x890/4]==0x4080ca50);
+        assert(!dma_frees && !grant_lost && window_stores==2*(edge-1));
+        assert(reload_regs[1]==(edge==1 ? 0x00280100 : 0x00280101));
+        assert(value==(edge==1 ? 0x00280101 : 0x00280100));
+        reload_regs[1]=value;
+        return;
     }
     if (window_active() && addr==survey_regs+2) {
         unsigned edge=++sniffer_stores;
@@ -4794,7 +4809,8 @@ static void reset(void)
     reload_rmbs=reload_wmbs=0;
     p.worker_mac_on_rx_reload=p.worker_mac_on_rx_format=p.worker_mac_on_rx_enable=false;
     enable_case=enable_stores=enable_store_logs=enable_words=enable_summary=0;
-    p.worker_mac_on_rx_window=false;
+    p.worker_mac_on_rx_window=p.worker_mac_rx_format_d92=false;
+    d92_stores=0;
     p.worker_mac_on_rx_release=false;
     p.worker_mac_on_rx_sniffer=false;
     sniffer_case=sniffer_logs=sniffer_stores=sniffer_verified=sniffer_reads=0;
@@ -4819,6 +4835,7 @@ static void reset(void)
     enable_started=false;
     prep_attempts=prep_logs=prep_summary=0;
     memset(reload_regs,0,sizeof(reload_regs));
+    reload_regs[1]=0x00280100;
     p.mac_on_base_attempted=p.mac_on_base_verified=0;
     base_case=base_stores=base_store_logs=base_rmbs=base_wmbs=0;
     p.mac_clock_attempted=p.mac_clock_verified=0;
@@ -4924,7 +4941,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[82]; };
+struct device_node { const char *flags[83]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5320,10 +5337,17 @@ static void test_bias_profiles(void)
         assert(s31_check_profile(&dev,&claims)==-EINVAL);
         np.flags[i]=saved;
     }
-    np.flags[81]=NULL;
+    np.flags[82]=S31_RUNTIME_MAC_RX_FORMAT_D92_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_rx_format_d92);
+    np.flags[81]=NULL;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[82]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(!p.worker_mac_rx_format_d92);
     assert(p.rx_dma_capacity==S31_RX_DMA_BUF_SIZE);
     puts("D90C_PROFILE_MODEL_PASS");
+    puts("D92_PROFILE_MODEL_PASS");
     np.flags[80]=NULL;
     for (unsigned i=0;i<79;i++) {
         const char *saved=np.flags[i];
@@ -5844,9 +5868,10 @@ int main(int argc, char **argv)
         TSENS_CASE_COUNT-1+MEASURE_CASE_COUNT-1+RC_CASE_COUNT-1;
     const unsigned legacy_cases=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17;
     const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
-    for(unsigned release=d75_only ? 6 : 0;release<7;release++)
+    const bool d92_only=argc==2 && !strcmp(argv[1], "--d92-only");
+    for(unsigned release=(d75_only || d92_only) ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END-1 :
+    for(unsigned scenario=d92_only ? legacy_cases+D75_END+D78_END-2 : d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         unsigned d75_scenario=release==6 && scenario>=legacy_cases ? scenario-legacy_cases+1 : 0;
@@ -6294,7 +6319,8 @@ int main(int argc, char **argv)
             }
             if (d75_scenario) {
                 d78_case=d75_scenario>=D75_END ? d75_scenario-D75_END+1 : 0;
-                if (d78_case==D78_END) {
+                if (d78_case>=D78_END) {
+                    p.worker_mac_rx_format_d92=d78_case>D78_END;
                     d78_case=D78_OK;
                     p.rx_dma_capacity=S31_RX_DMA_CAPACITY_1700;
                 }
@@ -6370,7 +6396,15 @@ int main(int argc, char **argv)
                     assert(!memcmp(dma_block,expected,sizeof(expected)));
                     for (unsigned i=sizeof(expected);i<sizeof(dma_block);i++)
                         assert(!dma_block[i]);
-                    puts("D90C_NESTED_WINDOW_MODEL_PASS");
+                    if (p.worker_mac_rx_format_d92) {
+                        assert(d92_stores==2 && reload_regs[1]==0x00280100);
+                        puts("D92_NESTED_WINDOW_MODEL_PASS");
+                        if (d92_only)
+                            return 0;
+                    } else {
+                        assert(!d92_stores);
+                        puts("D90C_NESTED_WINDOW_MODEL_PASS");
+                    }
                 }
                 if (d75_case==D75_END-1)
                     puts("D75_NESTED_GUARD_MODEL_PASS");
@@ -7874,11 +7908,11 @@ int main(int argc, char **argv)
 with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     path=pathlib.Path(tmp)
     (path/"test.c").write_text(prefix+uapi+dt_defs+fn+dt_mock+profile+register+test)
-    builds=(["-O0"],) if sys.argv[2:] in (["--quick"], ["--d75-only"]) else (
+    builds=(["-O0"],) if sys.argv[2:] in (["--quick"], ["--d75-only"], ["--d92-only"]) else (
         ["-O2"],
         ["-O2","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-omit-frame-pointer","-no-pie"],
     )
     for flags in builds:
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
-        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:]==["--profile-only"] or sys.argv[2:]==["--d75-only"]
+        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:] in (["--profile-only"], ["--d75-only"], ["--d92-only"])
                        else [str(path/"test")], check=True)
