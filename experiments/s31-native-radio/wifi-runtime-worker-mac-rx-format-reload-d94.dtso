@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+/dts-v1/;
+/plugin/;
+
+/* Complete D90-C path only; no individual D92/D93 overlays. */
+&{/wifi-irq} {
+	esp,phy-mac-rx-format-reload-d94;
+};

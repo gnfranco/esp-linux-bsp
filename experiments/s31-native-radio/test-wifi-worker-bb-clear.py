@@ -3332,7 +3332,8 @@ static void writel(u32 value,void *addr)
 
         assert(p.worker_mac_rx_format_d92 && edge<=2);
         assert(mac_regs[0]==MAC_DISABLED_CTRL && fe[0x890/4]==0x4080ca50);
-        assert(!dma_frees && !grant_lost && window_stores==2*(edge-1));
+        assert(!dma_frees && !grant_lost);
+        assert(window_stores==(edge==1 ? 0u : d75_case==D75_DROP_ENABLE ? 1u : 2u));
         assert(reload_regs[1]==(edge==1 ? 0x00280100 : 0x00280101));
         assert(value==(edge==1 ? 0x00280101 : 0x00280100));
         reload_regs[1]=value;
@@ -3379,6 +3380,7 @@ static void writel(u32 value,void *addr)
         assert(attempt<=2 && window_wmbs==1 && window_analog==20);
         assert((d75_case || window_hold==(attempt==2)) && !grant_lost && !dma_frees);
         assert(value==(attempt==1 ? model_window_active_ctrl() : MAC_DISABLED_CTRL));
+        assert(reload_regs[1]==(p.worker_mac_rx_format_d92 ? 0x00280101 : 0x00280100));
         if (d75_case) {
             assert(sys[0x18/4]==2 && d75_bb_stores==1 && d75_lp_stores==3);
             assert(mac_regs[0]==(attempt==1 ? MAC_DISABLED_CTRL : model_window_active_ctrl()));
@@ -4967,7 +4969,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[84]; };
+struct device_node { const char *flags[85]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5382,6 +5384,25 @@ static void test_bias_profiles(void)
     }
     np.flags[83]=NULL;
     puts("D93_PROFILE_MODEL_PASS");
+    np.flags[84]=S31_RUNTIME_MAC_RX_COMBINED_D94_DT;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_rx_format_d92 && p.worker_mac_rx_beacon_reload_d93);
+    for (unsigned i=0;i<82;i++) {
+        const char *saved=np.flags[i];
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[82]=S31_RUNTIME_MAC_RX_FORMAT_D92_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[82]=NULL;
+    np.flags[83]=S31_RUNTIME_MAC_RX_BEACON_RELOAD_D93_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[83]=NULL;
+    np.flags[84]=NULL;
+    puts("D94_COMBINED_PROFILE_MODEL_PASS");
     np.flags[82]=S31_RUNTIME_MAC_RX_FORMAT_D92_DT;
     np.flags[81]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
@@ -5912,7 +5933,8 @@ int main(int argc, char **argv)
     const unsigned legacy_cases=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17;
     const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
     const bool d92_only=argc==2 && !strcmp(argv[1], "--d92-only");
-    const bool d93_only=argc==2 && !strcmp(argv[1], "--d93-only");
+    const bool d94_only=argc==2 && !strcmp(argv[1], "--d94-only");
+    const bool d93_only=d94_only || (argc==2 && !strcmp(argv[1], "--d93-only"));
     const unsigned d93_first=legacy_cases+D75_END+D78_END;
     for(unsigned release=(d75_only || d92_only || d93_only) ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
@@ -6366,7 +6388,7 @@ int main(int argc, char **argv)
             if (d75_scenario) {
                 d78_case=d75_scenario>=D75_END ? d75_scenario-D75_END+1 : 0;
                 if (d78_case>=D78_END) {
-                    p.worker_mac_rx_format_d92=d78_case>D78_END && !d93_only;
+                    p.worker_mac_rx_format_d92=d94_only || (d78_case>D78_END && !d93_only);
                     d78_case=D78_OK;
                     p.rx_dma_capacity=S31_RX_DMA_CAPACITY_1700;
                 }
@@ -6459,10 +6481,20 @@ int main(int argc, char **argv)
                             MAC_ORIGINAL_CTRL, 0x0805b000,
                         };
 
-                        assert(!d92_stores && reload_regs[1]==0x00280100);
+                        if (d94_only) {
+                            bool restored=d93_case==D93_OK || d93_case==D93_DROP_ENABLE;
+
+                            assert(p.worker_mac_rx_format_d92);
+                            assert(d92_stores==(restored ? 2u : 1u));
+                            assert(reload_regs[1]==(restored ? 0x00280100 : 0x00280101));
+                        } else {
+                            assert(!d92_stores && reload_regs[1]==0x00280100);
+                        }
                         assert(mac_regs[0]==final_ctrl[d93_case] && window_logs==2);
                         if (d93_case==D93_END-1) {
-                            puts("D93_BEACON_RELOAD_MODEL_PASS exact stores, dropped edges, partial enable, pinning and no replay");
+                            puts(d94_only ?
+                                 "D94_COMBINED_RX_MODEL_PASS exact stores, dropped edges, partial enable, pinning and no replay" :
+                                 "D93_BEACON_RELOAD_MODEL_PASS exact stores, dropped edges, partial enable, pinning and no replay");
                             return 0;
                         }
                     } else if (p.worker_mac_rx_format_d92) {
@@ -7983,5 +8015,5 @@ with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     )
     for flags in builds:
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
-        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:] in (["--profile-only"], ["--d75-only"], ["--d92-only"], ["--d93-only"])
+        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:] in (["--profile-only"], ["--d75-only"], ["--d92-only"], ["--d93-only"], ["--d94-only"])
                        else [str(path/"test")], check=True)

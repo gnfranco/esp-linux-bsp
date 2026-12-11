@@ -2,6 +2,15 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D94-B combined format/reload physical PASS, no native RX
+
+Both edges and inverse physically verified, 1137 external beacons,
+zero BRX and DMA changes, full original flash and runtime restored.
+140 full regression markers and combined optimized/sanitized PASS.
+D95: locate the failing PHY/BB/MAC boundary using a new
+positive-controlled internal observable; no speculative policy writes.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-combined-d94b.md).
+
 ## Update: D94-A Q3 audit NO-GO; D94-B combined RX experiment
 
 D91 Q3 difference 2440 (bits 6,10,13) confirmed, individual semantics

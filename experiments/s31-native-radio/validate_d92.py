@@ -14,8 +14,8 @@ EXPECTED = [
     "S31_D92_FORMAT_RESULT set=1/1 restore=1/1 expected=00280100",
 ]
 
-def validate(log, base):
-    result = d90c.validate(log, base)
+def validate(log, base, *, active_ctrl="8005b000"):
+    result = d90c.validate(log, base, active_ctrl=active_ctrl)
     lines = log.splitlines()
     def positions(token):
         return [(i, line[line.index(token):].strip()) for i, line in enumerate(lines) if token in line]
