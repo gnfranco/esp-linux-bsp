@@ -2,6 +2,16 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D94-A Q3 audit NO-GO; D94-B combined RX experiment
+
+D91 Q3 difference 2440 (bits 6,10,13) confirmed, individual semantics
+and autonomous response isolation unproven. Codex read-only audit
+rc=0. No q3 write authorized by this audit.
+D94-B candidate combines previously qualified D92 and D93 changes
+under a distinct opt-in profile, no policy/TX changes. Host focused
+model and parsers passed; physical qualification pending.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-policy-d94a.md).
+
 ## Update: D93 hardware beacon reload physical PASS, no native RX
 
 D93 final CTRL 8805b000 and disable 0005b000 paired verification
