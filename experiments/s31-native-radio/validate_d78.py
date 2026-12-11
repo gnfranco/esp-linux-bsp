@@ -25,7 +25,7 @@ def require(ok, message):
         raise RuntimeError("D78 " + message)
 
 
-def validate(log, base, *, capacity_1700=False):
+def validate(log, base, *, capacity_1700=False, active_ctrl="8005b000"):
     log = "\n".join(line for line in log.splitlines() if not d75.MMC_LATENCY.fullmatch(line))
     require(log.count("S31_D78_") == 1, "unexpected or missing record")
     index, brx = d75.one(log, TAG, RECORD)
@@ -35,7 +35,7 @@ def validate(log, base, *, capacity_1700=False):
     require(terminal_index > index and terminal[1] == brx[1], "terminal reset identity or order")
     require(index == mpdu_index + 1 and brx[1] == mpdu[1], "observer placement or identity")
     rows = log.splitlines()
-    d75.validate("\n".join(rows[:index] + rows[index + 1:]), base, capacity_1700=capacity_1700)
+    d75.validate("\n".join(rows[:index] + rows[index + 1:]), base, capacity_1700=capacity_1700, active_ctrl=active_ctrl)
     require(mpdu[6] == "1", "invalid MPDU")
     mb, me, bbeg, bend, cutoff = map(int, brx.group(2, 3, 4, 5, 6))
     require(int(mpdu[2]) <= int(bb[3]) <= mb <= me <= bbeg <= bend <= int(bb[5])

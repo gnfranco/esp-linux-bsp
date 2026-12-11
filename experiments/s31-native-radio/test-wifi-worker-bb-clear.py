@@ -467,6 +467,7 @@ enum {
 static unsigned mac_case, mac_claims, mac_maps, mac_reads, mac_stores, mac_coverage, mac_logs;
 #define MAC_ORIGINAL_CTRL 0x8005b000u
 #define MAC_DISABLED_CTRL 0x0005b000u
+#define MAC_D93_ACTIVE_CTRL 0x8805b000u
 #define MAC_ORIGINAL_BASE 0x00800000u
 #define MAC_DMA_BASE 0x2f034000u
 #define MAC_D51_BASE 0x00034000u
@@ -640,6 +641,7 @@ static u64 window_coverage;
 enum d75_case {
     D75_OK=1, D75_DROP_SET, D75_SPLIT_SET, D75_OWNER, D75_TX,
     D75_DROP_ENABLE, D75_DROP_DISABLE, D75_DROP_RESTORE, D75_END,
+    D75_PARTIAL_ENABLE,
 };
 static unsigned d75_case, d75_bb_stores, d75_lp_stores, d75_timg_reads, d75_mpdu_reads;
 enum {
@@ -648,6 +650,8 @@ enum {
 };
 static unsigned d78_case, d78_reads, d78_logs;
 static unsigned d92_stores;
+enum { D93_OK, D93_DROP_ENABLE, D93_DROP_DISABLE, D93_LEGACY_ENABLE, D93_BEACON_ONLY, D93_END };
+static unsigned d93_case;
 static bool d78_claimed, d78_mapped;
 static u32 d78_brx;
 static bool d75_saw_split;
@@ -1141,6 +1145,7 @@ struct s31_prepared_bench {
     bool worker_mac_rx_survey, worker_mac_on_base, worker_mac_on_rx_analog, worker_mac_on_rx_state;
     bool worker_mac_on_rx_reload, worker_mac_on_rx_format, worker_mac_on_rx_enable;
     bool worker_mac_on_rx_window, worker_mac_rx_format_d92;
+    bool worker_mac_rx_beacon_reload_d93;
     bool worker_mac_on_rx_release;
     bool worker_mac_on_rx_sniffer;
     bool worker_mac_on_rx_coex, mac_rx_coex_on;
@@ -1267,8 +1272,27 @@ static const u32 pbus_store_words[]={
     0x5ffa8008,0x3ff87fff,0x5ffa0000
 };
 
+static u32 model_window_active_ctrl(void)
+{
+    return p.worker_mac_rx_beacon_reload_d93 ? MAC_D93_ACTIVE_CTRL : MAC_ORIGINAL_CTRL;
+}
+
 static void mock_dev_info(const char *fmt, ...)
 {
+    if (strstr(fmt,"S31_MAC_RX_WINDOW_STORE ")==fmt) {
+        char row[100], expected[100];
+        va_list args;
+        unsigned edge=++window_logs;
+
+        assert(window_active() && edge==window_stores+1 && edge<=2);
+        va_start(args,fmt);
+        assert(vsnprintf(row,sizeof(row),fmt,args)<(int)sizeof(row));
+        va_end(args);
+        snprintf(expected,sizeof(expected),"S31_MAC_RX_WINDOW_STORE attempt=%u addr=20104080 value=%08x\n",
+                 edge,edge==1 ? model_window_active_ctrl() : MAC_DISABLED_CTRL);
+        assert(!strcmp(row,expected));
+        return;
+    }
     if (!strncmp(fmt,"S31_D78_BRX ",12)) {
         char row[512];
         va_list args;
@@ -1284,9 +1308,10 @@ static void mock_dev_info(const char *fmt, ...)
         va_start(args,fmt);
         assert(vsnprintf(row,sizeof(row),fmt,args)<(int)sizeof(row));
         va_end(args);
-        assert(strstr(row,d78_case==D78_OK ? " valid=1 " : " valid=0 "));
+        bool skipped=d75_case==D75_DROP_ENABLE || d75_case==D75_PARTIAL_ENABLE;
+        assert(strstr(row,d78_case==D78_OK && !skipped ? " valid=1 " : " valid=0 "));
         char expected[48];
-        snprintf(expected,sizeof(expected)," reason=%s\n",reasons[d78_case]);
+        snprintf(expected,sizeof(expected)," reason=%s\n",skipped ? "not-reached" : reasons[d78_case]);
         assert(strstr(row,expected));
         return;
     }
@@ -1302,8 +1327,7 @@ static void mock_dev_info(const char *fmt, ...)
          strstr(fmt,"S31_MAC_RX_STATE outcome=")==fmt ||
          strstr(fmt,"S31_MAC_ON_BASE outcome=")==fmt))
         return;
-    if (d75_case && (!strncmp(fmt, "S31_MAC_RX_WINDOW_STORE ", 24) ||
-                     !strncmp(fmt, "S31_MAC_RX_WINDOW outcome=", 26))) {
+    if (d75_case && !strncmp(fmt, "S31_MAC_RX_WINDOW outcome=", 26)) {
         if (strstr(fmt, "outcome=")) {
             va_list args;
             bool normal=d75_case==D75_OK;
@@ -1719,12 +1743,6 @@ static void mock_dev_info(const char *fmt, ...)
         } else {
             assert(release_stores==edge);
         }
-        return;
-    }
-    if (strstr(fmt,"S31_MAC_RX_WINDOW_STORE ")==fmt) {
-        ++window_logs;
-        assert(window_active() && window_logs==window_stores+1);
-        assert(strstr(fmt,window_logs==1 ? "8005b000" : "0005b000"));
         return;
     }
     if (strstr(fmt,"S31_MAC_RX_WINDOW_RAW ")==fmt) {
@@ -2624,7 +2642,7 @@ static u32 readl(void *addr)
         if (addr==d75_timg+0x6c/4)
             return ((240 + d75_timg_reads++) << 7) | 1;
         if (addr==&d75_mpdu) {
-            assert(sys[0x18/4]==2 && mac_regs[0]==0x8005b000 && !d75_mpdu_reads++);
+            assert(sys[0x18/4]==2 && mac_regs[0]==model_window_active_ctrl() && !d75_mpdu_reads++);
             assert(d75_mpdu_mapped && (!d78_case || d78_mapped) && !d78_reads);
             if (d78_case==D78_MPDU_CUTOFF)
                 now_us+=125000;
@@ -2632,7 +2650,7 @@ static u32 readl(void *addr)
         }
         if (addr==&d78_brx) {
             assert(d78_mapped && d75_mpdu_reads==1 && !d78_reads++);
-            assert(sys[0x18/4]==2 && mac_regs[0]==0x8005b000);
+            assert(sys[0x18/4]==2 && mac_regs[0]==model_window_active_ctrl());
             if (d78_case==D78_BRX_CUTOFF)
                 now_us+=125000;
             return d78_case==D78_BRX_ONES ? U32_MAX : 8;
@@ -3360,8 +3378,10 @@ static void writel(u32 value,void *addr)
 
         assert(attempt<=2 && window_wmbs==1 && window_analog==20);
         assert((d75_case || window_hold==(attempt==2)) && !grant_lost && !dma_frees);
+        assert(value==(attempt==1 ? model_window_active_ctrl() : MAC_DISABLED_CTRL));
         if (d75_case) {
             assert(sys[0x18/4]==2 && d75_bb_stores==1 && d75_lp_stores==3);
+            assert(mac_regs[0]==(attempt==1 ? MAC_DISABLED_CTRL : model_window_active_ctrl()));
             if ((attempt==1 && d75_case==D75_DROP_ENABLE) ||
                 (attempt==2 && d75_case==D75_DROP_DISABLE))
                 return;
@@ -3369,7 +3389,6 @@ static void writel(u32 value,void *addr)
         assert(fe[0x890/4]==(release_case() ? 0x4080c850 : 0x4080ca50) &&
                fe[0x8a0/4]==0x01017e00 &&
                fe[0x8a4/4]==0x00040000 && sys[0x14/4]==0x001be7ff);
-        assert(value==(MAC_DISABLED_CTRL|(attempt==1 ? BIT(31) : 0)));
         if (release_case())
             assert(release_stores==1 && release_verified==1);
         if (sniffer_case)
@@ -3377,6 +3396,12 @@ static void writel(u32 value,void *addr)
         if ((attempt==2 && (window_case==WIN_DISABLE_FAULT || window_case==REL_DISABLE_DROP)) ||
             (attempt==1 && window_case==REL_ENABLE_DROP))
             return;
+        if (p.worker_mac_rx_beacon_reload_d93 && attempt==1) {
+            if (d93_case==D93_LEGACY_ENABLE)
+                value=MAC_ORIGINAL_CTRL;
+            if (d93_case==D93_BEACON_ONLY)
+                value=0x0805b000;
+        }
         mac_regs[0]=value;
         if (window_case==WIN_POST_GRANT || (attempt==2 && window_case==REL_DISABLE_GRANT))
             grant_lost=true;
@@ -4810,7 +4835,8 @@ static void reset(void)
     p.worker_mac_on_rx_reload=p.worker_mac_on_rx_format=p.worker_mac_on_rx_enable=false;
     enable_case=enable_stores=enable_store_logs=enable_words=enable_summary=0;
     p.worker_mac_on_rx_window=p.worker_mac_rx_format_d92=false;
-    d92_stores=0;
+    p.worker_mac_rx_beacon_reload_d93=false;
+    d93_case=d92_stores=0;
     p.worker_mac_on_rx_release=false;
     p.worker_mac_on_rx_sniffer=false;
     sniffer_case=sniffer_logs=sniffer_stores=sniffer_verified=sniffer_reads=0;
@@ -4941,7 +4967,7 @@ dt_mock=r"""
     !strcmp(#config,"CONFIG_SMP") || !strcmp(#config,"CONFIG_MMU") || \
     !strcmp(#config,"CONFIG_PM_SLEEP") || !strcmp(#config,"CONFIG_SYSFS") || \
     !strcmp(#config,"CONFIG_DMA_GLOBAL_POOL"))
-struct device_node { const char *flags[83]; };
+struct device_node { const char *flags[84]; };
 
 static bool of_property_present(const struct device_node *np,const char *key)
 {
@@ -5339,12 +5365,29 @@ static void test_bias_profiles(void)
     }
     np.flags[82]=S31_RUNTIME_MAC_RX_FORMAT_D92_DT;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(p.worker_mac_rx_format_d92);
+    assert(p.worker_mac_rx_format_d92 && !p.worker_mac_rx_beacon_reload_d93);
+    np.flags[83]=S31_RUNTIME_MAC_RX_BEACON_RELOAD_D93_DT;
+    assert(s31_check_profile(&dev,&claims)==-EINVAL);
+    np.flags[82]=NULL;
+    assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
+    assert(p.worker_mac_rx_beacon_reload_d93 && !p.worker_mac_rx_format_d92);
+    for (unsigned i=0;i<82;i++) {
+        const char *saved=np.flags[i];
+
+        if (!saved)
+            continue;
+        np.flags[i]=NULL;
+        assert(s31_check_profile(&dev,&claims)==-EINVAL);
+        np.flags[i]=saved;
+    }
+    np.flags[83]=NULL;
+    puts("D93_PROFILE_MODEL_PASS");
+    np.flags[82]=S31_RUNTIME_MAC_RX_FORMAT_D92_DT;
     np.flags[81]=NULL;
     assert(s31_check_profile(&dev,&claims)==-EINVAL);
     np.flags[82]=NULL;
     assert(!s31_check_profile(&dev,&claims) && !s31_worker_register(&claims,&np));
-    assert(!p.worker_mac_rx_format_d92);
+    assert(!p.worker_mac_rx_format_d92 && !p.worker_mac_rx_beacon_reload_d93);
     assert(p.rx_dma_capacity==S31_RX_DMA_BUF_SIZE);
     puts("D90C_PROFILE_MODEL_PASS");
     puts("D92_PROFILE_MODEL_PASS");
@@ -5869,9 +5912,12 @@ int main(int argc, char **argv)
     const unsigned legacy_cases=rf_through_rc+FILTER_CASE_COUNT+RFPLL_CASE_COUNT+CAP_CASE_END+POST_CASE_END+SAR2_CASE_END+RX_CASE_END+ACTIVE_CASE_END+RX_ANALOG_END+MAC_END+POLICY_END+TX_END+RESPONSE_END+CLOCK_END+BASE_END+JOINT_END+STATE_END+RELOAD_END+ENABLE_END+ISO_END+WIN_END+SNIFF_END-17;
     const bool d75_only=argc==2 && !strcmp(argv[1], "--d75-only");
     const bool d92_only=argc==2 && !strcmp(argv[1], "--d92-only");
-    for(unsigned release=(d75_only || d92_only) ? 6 : 0;release<7;release++)
+    const bool d93_only=argc==2 && !strcmp(argv[1], "--d93-only");
+    const unsigned d93_first=legacy_cases+D75_END+D78_END;
+    for(unsigned release=(d75_only || d92_only || d93_only) ? 6 : 0;release<7;release++)
     for(unsigned control=0;control<(release?1u:2u);control++)
-    for(unsigned scenario=d92_only ? legacy_cases+D75_END+D78_END-2 : d75_only ? legacy_cases : 0;scenario<(release==6 ? legacy_cases+D75_END+D78_END :
+    for(unsigned scenario=d93_only ? d93_first : d92_only ? d93_first-2 : d75_only ? legacy_cases : 0;
+        scenario<(release==6 ? d93_first+(d93_only ? D93_END : 0) :
         release==5 ? 33u : release==4 ? 22u : release==3 ? 33u :
         release==2 ? 21u : release ? 17u : 37+10*ARRAY_SIZE(bit1_faults));scenario++){
         unsigned d75_scenario=release==6 && scenario>=legacy_cases ? scenario-legacy_cases+1 : 0;
@@ -6320,11 +6366,20 @@ int main(int argc, char **argv)
             if (d75_scenario) {
                 d78_case=d75_scenario>=D75_END ? d75_scenario-D75_END+1 : 0;
                 if (d78_case>=D78_END) {
-                    p.worker_mac_rx_format_d92=d78_case>D78_END;
+                    p.worker_mac_rx_format_d92=d78_case>D78_END && !d93_only;
                     d78_case=D78_OK;
                     p.rx_dma_capacity=S31_RX_DMA_CAPACITY_1700;
                 }
                 d75_case=d78_case ? D75_OK : d75_scenario;
+                if (d93_only) {
+                    static const unsigned d75_cases[]={
+                        D75_OK, D75_DROP_ENABLE, D75_DROP_DISABLE, D75_PARTIAL_ENABLE, D75_PARTIAL_ENABLE,
+                    };
+
+                    d93_case=scenario-d93_first;
+                    p.worker_mac_rx_beacon_reload_d93=true;
+                    d75_case=d75_cases[d93_case];
+                }
                 p.worker_mac_on_rx_d78=!!d78_case;
                 assert(window_case==REL_OK && iso_case==ISO_OK);
                 sniffer_case=0;
@@ -6360,7 +6415,8 @@ int main(int argc, char **argv)
             if (d75_scenario) {
                 bool inverse=d75_case==D75_OK || d75_case==D75_DROP_SET || d75_case==D75_DROP_ENABLE;
                 unsigned mac_stores_expected=d75_case==D75_OK || d75_case==D75_DROP_DISABLE ||
-                    d75_case==D75_DROP_RESTORE ? 2 : d75_case==D75_DROP_ENABLE ? 1 : 0;
+                    d75_case==D75_DROP_RESTORE ? 2 :
+                    d75_case==D75_DROP_ENABLE || d75_case==D75_PARTIAL_ENABLE ? 1 : 0;
                 unsigned bb_stores_expected=d75_case==D75_OK || d75_case==D75_DROP_ENABLE ||
                     d75_case==D75_DROP_RESTORE ? 2 : 1;
 
@@ -6373,7 +6429,8 @@ int main(int argc, char **argv)
                 assert(d78_claimed==(d78_case && !brx_unavailable) && !d78_mapped);
                 assert(d78_logs==!!d78_case);
                 assert(d78_reads==(d78_case && !mpdu_unavailable && !brx_unavailable &&
-                                  d78_case!=D78_MPDU_CUTOFF));
+                                  d78_case!=D78_MPDU_CUTOFF &&
+                                  d75_case!=D75_DROP_ENABLE && d75_case!=D75_PARTIAL_ENABLE));
                 assert(d75_bb_stores==bb_stores_expected && window_stores==mac_stores_expected);
                 assert(d75_lp_stores==(inverse ? 6u : 3u));
                 assert(release_verified==(inverse ? 2u : 1u));
@@ -6396,7 +6453,19 @@ int main(int argc, char **argv)
                     assert(!memcmp(dma_block,expected,sizeof(expected)));
                     for (unsigned i=sizeof(expected);i<sizeof(dma_block);i++)
                         assert(!dma_block[i]);
-                    if (p.worker_mac_rx_format_d92) {
+                    if (d93_only) {
+                        static const u32 final_ctrl[]={
+                            MAC_DISABLED_CTRL, MAC_DISABLED_CTRL, MAC_D93_ACTIVE_CTRL,
+                            MAC_ORIGINAL_CTRL, 0x0805b000,
+                        };
+
+                        assert(!d92_stores && reload_regs[1]==0x00280100);
+                        assert(mac_regs[0]==final_ctrl[d93_case] && window_logs==2);
+                        if (d93_case==D93_END-1) {
+                            puts("D93_BEACON_RELOAD_MODEL_PASS exact stores, dropped edges, partial enable, pinning and no replay");
+                            return 0;
+                        }
+                    } else if (p.worker_mac_rx_format_d92) {
                         assert(d92_stores==2 && reload_regs[1]==0x00280100);
                         puts("D92_NESTED_WINDOW_MODEL_PASS");
                         if (d92_only)
@@ -7908,11 +7977,11 @@ int main(int argc, char **argv)
 with tempfile.TemporaryDirectory(prefix="s31-worker-bb-") as tmp:
     path=pathlib.Path(tmp)
     (path/"test.c").write_text(prefix+uapi+dt_defs+fn+dt_mock+profile+register+test)
-    builds=(["-O0"],) if sys.argv[2:] in (["--quick"], ["--d75-only"], ["--d92-only"]) else (
+    builds=(["-O0"],) if sys.argv[2:] in (["--quick"], ["--d75-only"], ["--d92-only"], ["--d93-only"]) else (
         ["-O2"],
         ["-O2","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-omit-frame-pointer","-no-pie"],
     )
     for flags in builds:
         subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",*flags,"-I",str(root/"drivers/soc"),str(path/"test.c"),"-o",str(path/"test")],check=True)
-        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:] in (["--profile-only"], ["--d75-only"], ["--d92-only"])
+        subprocess.run([str(path/"test"), *sys.argv[2:]] if sys.argv[2:] in (["--profile-only"], ["--d75-only"], ["--d92-only"], ["--d93-only"])
                        else [str(path/"test")], check=True)

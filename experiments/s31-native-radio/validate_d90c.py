@@ -8,8 +8,8 @@ import validate_d78 as d78
 import validate_d88_tail as d88
 
 
-def validate(log, base):
-    low = d78.validate(log, base, capacity_1700=True)
+def validate(log, base, *, active_ctrl="8005b000"):
+    low = d78.validate(log, base, capacity_1700=True, active_ctrl=active_ctrl)
     return low, d88.validate(log)
 
 

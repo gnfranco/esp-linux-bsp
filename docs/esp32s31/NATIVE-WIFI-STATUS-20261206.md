@@ -2,6 +2,16 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D93 hardware beacon reload physical PASS, no native RX
+
+D93 final CTRL 8805b000 and disable 0005b000 paired verification
+passed in silicon. 1817 external beacons, BRX low10=0, no DMA
+descriptor/buffer changes. Full flash and Linux restored, UART free.
+138 full regression markers and five focused scenarios PASS.
+D94: isolate policy differences, especially q3 residual clear mask
+2440, qualify RX-only semantics before any new writes.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-beacon-reload-d93.md).
+
 ## Update: D92 physical format-low experiment PASS, RX still absent
 
 D92 exact set/restore on 20104098 (00280100/00280101/00280100)

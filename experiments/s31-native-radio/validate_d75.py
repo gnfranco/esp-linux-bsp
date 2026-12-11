@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Validate D75's single-bit default RX transaction, not native frame validity."""
+"""Validate D75's exact RX transaction, not native frame validity."""
 import argparse
 from pathlib import Path
 import re
@@ -25,7 +25,7 @@ EDGE = re.compile(EDGE_TAG + IDENTITY + r"phase=(SET|DISABLE|RESTORE) addr=([0-9
                   + r" before=" + WORD_PAIR + r" before_at=" + NS
                   + r" after=" + WORD_PAIR + r" after_at=" + NS + r" verified=1")
 ENABLE = re.compile(ENABLE_TAG + IDENTITY + r"addr=20104080 store=" + NS
-                    + r" pair=8005b000/8005b000 pair_at=" + NS)
+                    + r" pair=" + WORD_PAIR + r" pair_at=" + NS)
 BB = re.compile(BB_TAG + IDENTITY + r"addr=20109c18 before=" + WORD_PAIR
                 + r" before_at=([0-9]+) after=" + WORD_PAIR + r" after_at=([0-9]+)")
 MPDU = re.compile(MPDU_TAG + IDENTITY + r"phase=POST_WINDOW addr=2010430c begin=" + NS
@@ -55,13 +55,14 @@ def pair_words(row):
     require(row[6] == row[7], "unstable route pair")
     return struct.unpack("<9I", bytes.fromhex(row[6]))
 
-def validate(log, base, *, capacity_1700=False):
+def validate(log, base, *, capacity_1700=False, active_ctrl="8005b000"):
     log = "\n".join(line for line in log.splitlines() if not MMC_LATENCY.fullmatch(line))
     require("S31_D74_" not in log and "S31_MAC_RX_COEX" not in log, "mixed profile")
-    summary = validate_d67(log, base, sniffer=True, capacity_1700=capacity_1700)
+    summary = validate_d67(log, base, sniffer=True, capacity_1700=capacity_1700, active_ctrl=active_ctrl)
     require(log.count("S31_D75_") == 7, "unexpected or missing D75 records")
     edges = get(log, EDGE_TAG, EDGE, 3)
     ei, enable = one(log, ENABLE_TAG, ENABLE)
+    require(enable[3] == f"{active_ctrl}/{active_ctrl}", "exact paired enable")
     bi, bb = one(log, BB_TAG, BB)
     mi, mpdu = one(log, MPDU_TAG, MPDU)
     di, done = one(log, DONE_TAG, DONE)
@@ -74,7 +75,7 @@ def validate(log, base, *, capacity_1700=False):
     stamps = []
     for (_, row), (addr, old, new) in zip(edges, (
             ("20109c18", "00000000", "00000002"),
-            ("20104080", "8005b000", "0005b000"),
+            ("20104080", active_ctrl, "0005b000"),
             ("20109c18", "00000002", "00000000"))):
         require(row[3] == addr and row[7] == old + "/" + old and row[9] == new + "/" + new,
                 "exact paired endpoints")
@@ -82,7 +83,7 @@ def validate(log, base, *, capacity_1700=False):
         require(begin <= before <= store <= after <= end and begin < end, "edge chronology")
         stamps.append((begin, store, end))
     (sb, ss, se), (db, ds, de), (rb, rs, re_) = stamps
-    en, en_pair = map(int, enable.group(2, 3))
+    en, en_pair = map(int, enable.group(2, 4))
     window_begin, deadline, inverse, lease_ms, coex_inv, power_inv, route_inv, fe_inv = map(int, done.groups()[2:])
     require(deadline - window_begin <= 4_000_000_000 and window_begin < sb
             and se - sb < 350_000_000 and se <= en <= en_pair < db

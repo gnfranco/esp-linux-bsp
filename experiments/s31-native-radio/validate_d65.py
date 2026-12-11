@@ -4,7 +4,7 @@
 import re
 import struct
 
-def validate(log, base, *, release=False, sniffer=False, capacity_1700=False):
+def validate(log, base, *, release=False, sniffer=False, capacity_1700=False, active_ctrl="8005b000"):
     profile = "D67" if sniffer else "D66" if release else "D65"
     capacity = 1700 if capacity_1700 else 2216
     release = release or sniffer
@@ -23,7 +23,7 @@ def validate(log, base, *, release=False, sniffer=False, capacity_1700=False):
     data = records("S31_MAC_RX_WINDOW_BYTES ", r"S31_MAC_RX_WINDOW_BYTES index=([0-3]) offset=([0-9]+) before=([0-9a-f]{64}) after=([0-9a-f]{64})")
     summary = records("S31_MAC_RX_WINDOW outcome=", r"S31_MAC_RX_WINDOW outcome=observed stage=complete evidence=(no-frame-evidence|raw-candidate) changed_ctrl=([0-4]) changed_buffers=([0-4]) hold_us=200000 elapsed_us=([0-9]+) disabled_verified=1 analog_restored=1 pinned=1")
     require(len(active)==1 and len(stores)==2 and len(raw)==2 and len(summary)==1, "checkpoint counts")
-    require([m.groups() for m in stores]==[("1","8005b000"),("2","0005b000")], "CTRL store order")
+    require([m.groups() for m in stores]==[("1",active_ctrl),("2","0005b000")], "CTRL store order")
     require([m.group(1) for m in raw]==["before","after"] and all("ffffffff" not in m.groups()[1:] for m in raw), "raw cursors/events")
     require([m.group(1) for m in desc]==list("0123"), "four fixed descriptor rows")
     require([(int(m.group(1)),int(m.group(2))) for m in data]==[(i,o) for i in range(4) for o in range(0,128,32)], "bounded data rows in order")
