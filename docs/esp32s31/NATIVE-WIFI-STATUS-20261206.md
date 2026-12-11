@@ -2,6 +2,20 @@
 
 **Baseline execution handoff (read with current D74-B checkpoint below):** [D73 -> D74 (2026-12-07)](NATIVE-WIFI-HANDOFF-20261207-D73.md).
 
+## Update: D91-B physical receiving reference PASS — 2026-12-10 BRT
+
+Third run after USB hub power supply replacement passed, 3 valid
+ESP-IDF beacons, 574 external beacons, 14/14 guarded MAC pairs,
+D68C/D70/D82/D91 validators PASS. Original full flash/runtime/UART
+restored, launch/bench 0; independent validator replay after reboot
+PASS. Native Linux RX still unvalidated. CTRL reload bit27, format
+low byte/bit27 and context policy differences confirmed against
+historical native values. q3 alone changes across reference
+promiscuous edge. D92: isolate source-backed RX-only delta with
+existing TX isolation and inverse. No mixed policy or opaque table
+writes. USB enumeration changed after reboot; derive from by-id.
+[Report](../../experiments/s31-native-radio/wifi-rx-mac-startup-d91b.md).
+
 ## Update: D91-A source differential complete — 2026-12-09 UTC
 
 D91-A read-only audit rc=0. Reference reload CTRL bit27, RX format
